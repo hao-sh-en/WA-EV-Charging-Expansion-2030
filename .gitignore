@@ -1,0 +1,51 @@
+# ArcGIS Pro binaries, transient & generated files
+*.gdb/
+*.aprx
+*.atbx
+*.aprx.backup
+*.lock
+*.sr.lock
+*.rd.lock
+*.freelist
+Index/
+GpMessages/
+ImportLog/
+.backups/
+RasterFunctionTemplates/
+
+# Generated maps, reports & raw data downloads
+*.pdf
+legend*.png
+exports/
+raw_data/
+data/
+*state_report*.txt
+.pyHistory
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+env/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Private local context (V1 chats & assets)
+private/
+.local_context/
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
