@@ -1,0 +1,316 @@
+# -*- coding: utf-8 -*-
+"""
+project_bootstrap.py — ArcGIS Pro project & GDB bootstrap, memory staging,
+ERROR 000496 lock handling, and compact .geojson.gz / .csv.gz snapshot I/O.
+"""
+
+from contextlib import contextmanager
+import csv
+import gzip
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import time
+import urllib.parse
+import urllib.request
+
+import config
+
+
+WA_COUNTY_MAP = {
+    "1": "Adams", "01": "Adams", "001": "Adams",
+    "3": "Asotin", "03": "Asotin", "003": "Asotin",
+    "5": "Benton", "05": "Benton", "005": "Benton",
+    "7": "Chelan", "07": "Chelan", "007": "Chelan",
+    "9": "Clallam", "09": "Clallam", "009": "Clallam",
+    "11": "Clark", "011": "Clark",
+    "13": "Columbia", "013": "Columbia",
+    "15": "Cowlitz", "015": "Cowlitz",
+    "17": "Douglas", "017": "Douglas",
+    "19": "Ferry", "019": "Ferry",
+    "21": "Franklin", "021": "Franklin",
+    "23": "Garfield", "023": "Garfield",
+    "25": "Grant", "025": "Grant",
+    "27": "Grays Harbor", "027": "Grays Harbor", "graysharbor": "Grays Harbor", "grays harbor": "Grays Harbor",
+    "29": "Island", "029": "Island",
+    "31": "Jefferson", "031": "Jefferson",
+    "33": "King", "033": "King",
+    "35": "Kitsap", "035": "Kitsap",
+    "37": "Kittitas", "037": "Kittitas",
+    "39": "Klickitat", "039": "Klickitat",
+    "41": "Lewis", "041": "Lewis",
+    "43": "Lincoln", "043": "Lincoln",
+    "45": "Mason", "045": "Mason",
+    "47": "Okanogan", "047": "Okanogan",
+    "49": "Pacific", "049": "Pacific",
+    "51": "Pend Oreille", "051": "Pend Oreille", "pendoreille": "Pend Oreille", "pend oreille": "Pend Oreille",
+    "53": "Pierce", "053": "Pierce",
+    "55": "San Juan", "055": "San Juan", "sanjuan": "San Juan", "san juan": "San Juan",
+    "57": "Skagit", "057": "Skagit",
+    "59": "Skamania", "059": "Skamania",
+    "61": "Snohomish", "061": "Snohomish",
+    "63": "Spokane", "063": "Spokane",
+    "65": "Stevens", "065": "Stevens",
+    "67": "Thurston", "067": "Thurston",
+    "69": "Wahkiakum", "069": "Wahkiakum",
+    "71": "Walla Walla", "071": "Walla Walla", "wallawalla": "Walla Walla", "walla walla": "Walla Walla",
+    "73": "Whatcom", "073": "Whatcom",
+    "75": "Whitman", "075": "Whitman",
+    "77": "Yakima", "077": "Yakima",
+}
+
+
+def norm_county_name(raw_val, fips_val=None):
+    """Normalize Washington county names or 2/3/5-digit FIPS strings."""
+    for val in (raw_val, fips_val):
+        if val is None:
+            continue
+        s = " ".join(str(val).split()).strip()
+        if not s:
+            continue
+        s_clean = re.sub(r"\s+County$", "", s, flags=re.IGNORECASE).strip()
+        hit = WA_COUNTY_MAP.get(s_clean) or WA_COUNTY_MAP.get(s_clean.lower())
+        if hit:
+            return hit
+        if len(s_clean) == 5 and s_clean.startswith("53") and s_clean.isdigit():
+            tail = s_clean[2:]
+            hit = WA_COUNTY_MAP.get(tail) or WA_COUNTY_MAP.get(str(int(tail)))
+            if hit:
+                return hit
+    return re.sub(r"\s+County$", "", " ".join(str(raw_val or "").split()), flags=re.IGNORECASE).strip()
+
+
+def ensure_dirs():
+    """Ensure working output/cache directories exist."""
+    for d in (config.EXPORTS_DIR, config.FRAMES_EXPORT_DIR, config.RAW_CACHE_DIR, config.DATA_DIR):
+        d.mkdir(parents=True, exist_ok=True)
+
+
+def open_or_bootstrap_project(aprx_path=None):
+    """
+    Open the active ArcGIS Pro project ('CURRENT') when running inside Pro's
+    Python Window, or open/bootstrap a standalone .aprx from template/blank.aprx.
+
+    Returns (aprx, gdb_path_str, is_current_pro_session).
+    """
+    import arcpy
+
+    ensure_dirs()
+
+    if aprx_path is None:
+        try:
+            aprx = arcpy.mp.ArcGISProject("CURRENT")
+            gdb = aprx.defaultGeodatabase
+            if not gdb or not arcpy.Exists(gdb):
+                proj_dir = Path(aprx.filePath).parent
+                gdb_path = proj_dir / f"{config.PROJECT_NAME}.gdb"
+                if not gdb_path.exists():
+                    arcpy.management.CreateFileGDB(str(proj_dir), gdb_path.name)
+                aprx.defaultGeodatabase = str(gdb_path)
+                gdb = str(gdb_path)
+            return aprx, str(gdb), True
+        except Exception:
+            aprx_path = config.DEFAULT_APRX_PATH
+
+    aprx_file = Path(aprx_path).resolve()
+    if not aprx_file.exists():
+        if not config.TEMPLATE_APRX_PATH.exists():
+            raise FileNotFoundError(
+                f"Target APRX '{aprx_file}' does not exist and starter template "
+                f"'{config.TEMPLATE_APRX_PATH}' is missing."
+            )
+        aprx_file.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(config.TEMPLATE_APRX_PATH, aprx_file)
+        print(f"[bootstrap] Created {aprx_file.name} from {config.TEMPLATE_APRX_PATH.name}")
+
+    aprx = arcpy.mp.ArcGISProject(str(aprx_file))
+    existing_gdb = Path(aprx.defaultGeodatabase) if aprx.defaultGeodatabase else None
+    if existing_gdb and existing_gdb.exists():
+        return aprx, str(existing_gdb), False
+
+    gdb_file = aprx_file.with_suffix(".gdb")
+    if not gdb_file.exists():
+        arcpy.management.CreateFileGDB(str(gdb_file.parent), gdb_file.name)
+        print(f"[bootstrap] Created default File Geodatabase: {gdb_file}")
+    aprx.defaultGeodatabase = str(gdb_file)
+    try:
+        aprx.save()
+    except OSError:
+        pass
+    return aprx, str(gdb_file), False
+
+
+@contextmanager
+def headless_gp_env(gdb_path, overwrite=True):
+    """
+    Context manager for safe geoprocessing: disables addOutputsToMap and
+    restores previous arcpy.env state in finally (prevents ERROR 000496).
+    """
+    import arcpy
+
+    prev_add = arcpy.env.addOutputsToMap
+    prev_overwrite = arcpy.env.overwriteOutput
+    prev_ws = arcpy.env.workspace
+    prev_sr = arcpy.env.outputCoordinateSystem
+    try:
+        arcpy.env.addOutputsToMap = False
+        arcpy.env.overwriteOutput = overwrite
+        arcpy.env.workspace = str(gdb_path)
+        arcpy.env.outputCoordinateSystem = arcpy.SpatialReference(config.OUT_WKID)
+        yield
+    finally:
+        arcpy.env.addOutputsToMap = prev_add
+        arcpy.env.overwriteOutput = prev_overwrite
+        arcpy.env.workspace = prev_ws
+        arcpy.env.outputCoordinateSystem = prev_sr
+
+
+def save_memory_to_gdb(mem_path, gdb_path, out_name, is_table=False):
+    """
+    Copy a memory-staged feature class or table into the File GDB with clear
+    ArcGIS Pro 3.7.3 edit-session lock diagnostics (ERROR 000496 / 000464).
+    """
+    import arcpy
+
+    out_path = os.path.join(str(gdb_path), out_name)
+    try:
+        if arcpy.Exists(out_path):
+            arcpy.management.Delete(out_path)
+        if is_table:
+            arcpy.management.CopyRows(mem_path, out_path)
+        else:
+            arcpy.management.CopyFeatures(mem_path, out_path)
+    except arcpy.ExecuteError as exc:
+        msg = str(exc)
+        if "000496" in msg or "000464" in msg:
+            raise RuntimeError(
+                f"Could not write '{out_name}' because '{os.path.basename(str(gdb_path))}' "
+                "is locked by an active edit session or open map/table view.\n"
+                "Fix: Save/Discard edits in ArcGIS Pro (or close Pro when running standalone) and re-run."
+            ) from exc
+        raise
+    return out_path
+
+
+def safe_save_aprx(aprx) -> str:
+    """
+    Save the ArcGIS Pro project cleanly. If the .aprx is currently locked by an
+    open ArcGIS Pro GUI window during a standalone run, fall back to saveACopy()
+    under exports/ so the pipeline completes and exports all PDF/PNG deliverables.
+    """
+    try:
+        aprx.save()
+        return str(aprx.filePath)
+    except OSError:
+        config.EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
+        alt_path = config.EXPORTS_DIR / f"{config.PROJECT_NAME}_built.aprx"
+        aprx.saveACopy(str(alt_path))
+        print(
+            f"  [note] '{Path(aprx.filePath).name}' is open/locked in ArcGIS Pro; "
+            f"saved updated project copy to: {alt_path}"
+        )
+        return str(alt_path)
+
+
+def cleanup_memory(paths):
+    """Best-effort cleanup of memory/ scratch datasets."""
+    import arcpy
+
+    for p in paths:
+        if not p:
+            continue
+        try:
+            if arcpy.Exists(p):
+                arcpy.management.Delete(p)
+        except Exception:
+            pass
+
+
+def http_get_json(url, params=None, retries=config.HTTP_MAX_RETRIES, timeout=config.HTTP_TIMEOUT_SEC):
+    """GET JSON with retries and explicit user-agent."""
+    full_url = url
+    if params:
+        sep = "&" if "?" in url else "?"
+        full_url = f"{url}{sep}{urllib.parse.urlencode(params)}"
+    last_err = None
+    for attempt in range(1, retries + 1):
+        try:
+            req = urllib.request.Request(full_url, headers={"User-Agent": config.HTTP_USER_AGENT})
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            if isinstance(data, dict) and "error" in data:
+                raise RuntimeError(f"REST API error from {url}: {data['error']}")
+            return data
+        except Exception as exc:
+            last_err = exc
+            if attempt < retries:
+                time.sleep(1.5 * attempt)
+    raise RuntimeError(f"GET {url} failed after {retries} tries: {last_err}")
+
+
+def http_post_json(url, params, retries=config.HTTP_MAX_RETRIES, timeout=config.HTTP_TIMEOUT_SEC):
+    """POST form-encoded params and return parsed JSON with retries."""
+    body = urllib.parse.urlencode(params).encode("utf-8")
+    last_err = None
+    for attempt in range(1, retries + 1):
+        try:
+            req = urllib.request.Request(
+                url,
+                data=body,
+                headers={"User-Agent": config.HTTP_USER_AGENT},
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            if isinstance(data, dict) and "error" in data:
+                raise RuntimeError(f"REST API error from {url}: {data['error']}")
+            return data
+        except Exception as exc:
+            last_err = exc
+            if attempt < retries:
+                time.sleep(1.5 * attempt)
+    raise RuntimeError(f"POST {url} failed after {retries} tries: {last_err}")
+
+
+def write_json_gz(path, obj):
+    """Write a JSON object to a compact .json.gz / .geojson.gz file."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with gzip.open(path, "wt", encoding="utf-8", compresslevel=6) as f:
+        json.dump(obj, f, separators=(",", ":"))
+    return path
+
+
+def read_json_gz(path):
+    """Read a .json.gz / .geojson.gz (or plain .json) file."""
+    path = Path(path)
+    if path.suffix.lower() == ".gz":
+        with gzip.open(path, "rt", encoding="utf-8") as f:
+            return json.load(f)
+    with open(path, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def write_csv_rows(path, fieldnames, rows, compress=False):
+    """Write list of dicts to .csv or .csv.gz."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    opener = (lambda p: gzip.open(p, "wt", encoding="utf-8", newline="")) if compress else (
+        lambda p: open(p, "w", encoding="utf-8", newline="")
+    )
+    with opener(path) as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+    return path
+
+
+def read_csv_rows(path):
+    """Read list of dicts from .csv or .csv.gz (UTF-8 / BOM-safe)."""
+    path = Path(path)
+    if path.suffix.lower() == ".gz":
+        with gzip.open(path, "rt", encoding="utf-8-sig", newline="") as f:
+            return list(csv.DictReader(f))
+    with open(path, "r", encoding="utf-8-sig", newline="") as f:
+        return list(csv.DictReader(f))
