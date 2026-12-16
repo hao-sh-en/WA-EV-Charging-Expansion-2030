@@ -40,7 +40,18 @@ def ports_for_route_type(rt_typea: str) -> int:
 
 
 def _build_local_network_dataset(gdb_path: str, force_rebuild: bool = False) -> str:
-    """Programmatically create and build P1_Network_FD/PNW_Highway_ND (reuses if built)."""
+    """
+    Programmatically create and build P1_Network_FD/PNW_Highway_ND using NO_ELEVATION.
+
+    Why NO_ELEVATION:
+      - OSM tags bridge spans with layer=1/bridge=yes while adjacent approaches stay
+        at layer=0. Using ELEVATION_FIELDS disconnects ~6,500 bridges from their
+        approaches in ArcGIS Network Analyst!
+      - Because OSM ways in PNW_Roads are split ONLY at shared junction nodes
+        (never at non-connecting overpass crossings), ArcGIS Network Analyst's
+        default END_POINT connectivity connects every bridge seamlessly while
+        keeping non-intersecting highway overpasses properly separated.
+    """
     import arcpy
 
     fd_path = os.path.join(str(gdb_path), config.FD_P1_NETWORK)
@@ -51,17 +62,21 @@ def _build_local_network_dataset(gdb_path: str, force_rebuild: bool = False) -> 
         raise FileNotFoundError(f"Missing network source roads: {roads_fc}")
 
     if arcpy.Exists(nd_path) and not force_rebuild:
-        print(f"  [NA] Reusing existing Network Dataset {config.ND_PNW_HIGHWAY}.")
-        return nd_path
+        try:
+            d = arcpy.Describe(nd_path)
+            if not getattr(d, "supportsElevation", False):
+                print(f"  [NA] Reusing existing NO_ELEVATION Network Dataset {config.ND_PNW_HIGHWAY}.")
+                return nd_path
+            print(f"  [NA] Existing {config.ND_PNW_HIGHWAY} uses ELEVATION_FIELDS; rebuilding with NO_ELEVATION to fix bridge connectivity...")
+        except Exception:
+            print(f"  [NA] Reusing existing Network Dataset {config.ND_PNW_HIGHWAY}.")
+            return nd_path
 
     if arcpy.Exists(nd_path):
         arcpy.management.Delete(nd_path)
 
-    fnames = {f.name.upper() for f in arcpy.ListFields(roads_fc)}
-    elev_mode = "ELEVATION_FIELDS" if ("F_ELEV" in fnames and "T_ELEV" in fnames) else "NO_ELEVATION"
-
-    print(f"  [NA] Creating Network Dataset {config.ND_PNW_HIGHWAY} ({elev_mode})...")
-    arcpy.na.CreateNetworkDataset(fd_path, config.ND_PNW_HIGHWAY, [config.FC_PNW_ROADS], elev_mode)
+    print(f"  [NA] Creating Network Dataset {config.ND_PNW_HIGHWAY} (NO_ELEVATION, END_POINT connectivity)...")
+    arcpy.na.CreateNetworkDataset(fd_path, config.ND_PNW_HIGHWAY, [config.FC_PNW_ROADS], "NO_ELEVATION")
     print(f"  [NA] Building Network Dataset {config.ND_PNW_HIGHWAY}...")
     arcpy.na.BuildNetwork(nd_path)
     return nd_path
@@ -135,7 +150,10 @@ def _extract_gaps(wsdot_sr_fc, sa_poly_fc, out_mem_fc, min_gap_mi=config.P1_MIN_
 
 
 def _sample_points_along_gaps(gaps_fc, mem_pts_fc, step_miles=config.P1_DEMAND_STEP_MI):
-    """Sample evenly spaced points along every uncovered gap segment (preserving RT_TYPEA & SR)."""
+    """
+    Sample evenly spaced points along every uncovered gap segment, deduplicating
+    co-located junction candidates (<0.25 mi) in favor of higher road class (IS > US > SR).
+    """
     import arcpy
 
     cleanup_memory([mem_pts_fc])
@@ -149,25 +167,84 @@ def _sample_points_along_gaps(gaps_fc, mem_pts_fc, step_miles=config.P1_DEMAND_S
         ["Name", "TEXT", "Name", 60],
     ])
 
+    rank = {"IS": 3, "US": 2, "SR": 1}
     step_ft = step_miles * 5280.0
-    n_pts = 0
-    with arcpy.da.SearchCursor(gaps_fc, ["OID@", "SHAPE@", "RT_TYPEA", "StateRouteNumber"]) as scur, \
-         arcpy.da.InsertCursor(mem_pts_fc, ["SHAPE@", "Gap_OID", "RT_TYPEA", "StateRouteNumber", "Port_Size", "Name"]) as icur:
+    cell_ft = 1320.0  # 0.25-mi junction dedup cell
+    best_by_cell = {}
+    gap_oids_by_cell = {}
+
+    with arcpy.da.SearchCursor(gaps_fc, ["OID@", "SHAPE@", "RT_TYPEA", "StateRouteNumber"]) as scur:
         for oid, geom, rt, sr_num in scur:
             if geom is None or geom.length <= 0:
                 continue
             rt_clean = (rt or "SR").strip().upper()
             sr_clean = (sr_num or "").strip()
             p_size = ports_for_route_type(rt_clean)
-            length_ft = geom.length
-            n_steps = max(1, int(math.ceil(length_ft / step_ft)))
+            n_steps = max(1, int(math.ceil(geom.length / step_ft)))
             for i in range(n_steps + 1):
                 frac = min(1.0, i / float(n_steps))
                 pt_geom = geom.positionAlongLine(frac, use_percentage=True)
-                n_pts += 1
-                nm = f"G{oid}_{rt_clean}_{sr_clean}_{i}"[:60]
-                icur.insertRow((pt_geom, oid, rt_clean, sr_clean, p_size, nm))
-    return n_pts
+                pt = pt_geom.firstPoint
+                ckey = (int(pt.X // cell_ft), int(pt.Y // cell_ft))
+                gap_oids_by_cell.setdefault(ckey, set()).add(oid)
+                prev = best_by_cell.get(ckey)
+                if prev is None or rank.get(rt_clean, 0) > rank.get(prev[2], 0):
+                    nm = f"G{oid}_{rt_clean}_{sr_clean}_{i}"[:60]
+                    best_by_cell[ckey] = (pt_geom, oid, rt_clean, sr_clean, p_size, nm)
+
+    n_pts = 0
+    gap_oids_by_name = {}
+    with arcpy.da.InsertCursor(
+        mem_pts_fc, ["SHAPE@", "Gap_OID", "RT_TYPEA", "StateRouteNumber", "Port_Size", "Name"]
+    ) as icur:
+        for ckey, row in best_by_cell.items():
+            icur.insertRow(row)
+            gap_oids_by_name[row[5]] = gap_oids_by_cell[ckey]
+            n_pts += 1
+    return n_pts, gap_oids_by_name
+
+
+def _promote_junction_stations_near_is_us(chosen_sites: list, wsdot_sr_fc: str, search_miles: float = 0.50):
+    """
+    Upgrade any chosen SR station located within `search_miles` of an active
+    Interstate (IS) or U.S. Highway (US) to a 4-port IS/US hub so highway
+    junction stations (e.g., US 97 / SR 155) are never undersized as 2-port SR.
+    """
+    import arcpy
+
+    is_us_routes = []
+    with arcpy.da.SearchCursor(
+        wsdot_sr_fc, ["SHAPE@", "RT_TYPEA", "StateRouteNumber"], "RT_TYPEA IN ('IS', 'US')"
+    ) as cur:
+        for geom, rt, srn in cur:
+            if geom is not None:
+                is_us_routes.append((geom, (rt or "").strip().upper(), (srn or "").strip()))
+
+    if not is_us_routes:
+        return 0
+
+    max_ft = search_miles * 5280.0
+    promoted = 0
+    for st in chosen_sites:
+        if st["RT_TYPEA"] in ("IS", "US"):
+            continue
+        sg = st["geom"]
+        best_rt, best_num, best_d = None, None, max_ft + 1.0
+        for rg, urt, unum in is_us_routes:
+            d = sg.distanceTo(rg)
+            if d <= max_ft:
+                # Prefer IS over US, then closest distance
+                if best_rt is None or (urt == "IS" and best_rt != "IS") or (urt == best_rt and d < best_d):
+                    best_rt, best_num, best_d = urt, unum, d
+        if best_rt is not None:
+            old_sr = st["StateRouteNumber"]
+            st["RT_TYPEA"] = best_rt
+            st["StateRouteNumber"] = f"{best_num}" if not old_sr else f"{best_num}/SR{old_sr}"[:20]
+            st["New_Ports"] = config.P1_IS_US_PORTS_PER_SITE
+            promoted += 1
+    if promoted:
+        print(f"  [P1] Promoted {promoted} junction station(s) within {search_miles:.2f} mi of IS/US routes to 4-port hubs.")
+    return promoted
 
 
 def run_p1_network_coverage(gdb_path: str) -> dict:
@@ -209,7 +286,8 @@ def run_p1_network_coverage(gdb_path: str) -> dict:
             # 1. Build/reuse local Network Dataset & ensure Driving Distance travel mode
             nd_path = _build_local_network_dataset(gdb_path)
             existing_modes = arcpy.nax.GetTravelModes(nd_path)
-            tm = existing_modes["Driving Distance"] if "Driving Distance" in existing_modes else _ensure_distance_travel_mode(nd_path)
+            if "Driving Distance" not in existing_modes:
+                _ensure_distance_travel_mode(nd_path)
 
             # 2. Clip DCFC origins to WA + 35-mi border zone & 0.5-mi thin co-located metro stations
             wa_shd_fc = os.path.join(str(gdb_path), config.FC_WA_STATE_SHADOW)
@@ -246,7 +324,7 @@ def run_p1_network_coverage(gdb_path: str) -> dict:
             # 3. Solve dual-cutoff Service Area [15 mi, 30 mi] (Generalized Polygons, Dissolve, Disks)
             print(f"  [NA] Solving ServiceArea for cutoffs [{config.P1_COMPARISON_DRIVE_MI}, {config.P1_PRIMARY_DRIVE_MI}] miles...")
             sa = arcpy.nax.ServiceArea(nd_path)
-            sa.travelMode = tm
+            sa.travelMode = "Driving Distance"
             sa.distanceUnits = arcpy.nax.DistanceUnits.Miles
             sa.defaultImpedanceCutoffs = [config.P1_COMPARISON_DRIVE_MI, config.P1_PRIMARY_DRIVE_MI]
             sa.outputType = arcpy.nax.ServiceAreaOutputType.Polygons
@@ -301,7 +379,7 @@ def run_p1_network_coverage(gdb_path: str) -> dict:
 
             # 4. Optimal V2 Station Siting via LocationAllocation (MinimizeFacilities, 30-mi cutoff)
             mem_sample = mpath("p1_gap_sample_pts")
-            n_sample = _sample_points_along_gaps(mem_gaps30, mem_sample, config.P1_DEMAND_STEP_MI)
+            n_sample, gap_oids_by_name = _sample_points_along_gaps(mem_gaps30, mem_sample, config.P1_DEMAND_STEP_MI)
             print(f"  [NA] Sampled {n_sample:,} demand/candidate points along 30-mi gaps; solving LocationAllocation...")
 
             chosen_sites = []  # list of dicts
@@ -353,6 +431,7 @@ def run_p1_network_coverage(gdb_path: str) -> dict:
                         for nm, fid in scur:
                             if fid is not None and int(fid) > 0:
                                 alloc_dem += 1
+                                covered_gap_oids.update(gap_oids_by_name.get(nm, ()))
                                 meta = sample_meta.get(nm)
                                 if meta:
                                     covered_gap_oids.add(meta[1])
@@ -404,6 +483,9 @@ def run_p1_network_coverage(gdb_path: str) -> dict:
                         "Demand_Covered": max(1, int(round(gmiles or 1))),
                         "Siting_Method": "Fallback_Disconnected",
                     })
+
+            # Promote any SR junction station within 0.50 mi of an active IS or US highway to 4 ports
+            _promote_junction_stations_near_is_us(chosen_sites, wsdot_sr_fc, search_miles=0.50)
 
             # 5. Write P1_New_Stations_V2 and update gap summary counts on P1_Gaps_30mi_Net
             sr_out = arcpy.SpatialReference(config.OUT_WKID)
@@ -457,7 +539,7 @@ def run_p1_network_coverage(gdb_path: str) -> dict:
             save_memory_to_gdb(mem_sites, gdb_path, config.FC_P1_NEW_STATIONS)
 
             # 5b. Solve 30-mi Service Area polygons from the newly sited V2 stations
-            _solve_new_stations_sa_in_env(gdb_path, nd_path, tm, os.path.join(str(gdb_path), config.FC_P1_NEW_STATIONS), mpath)
+            _solve_new_stations_sa_in_env(gdb_path, nd_path, "Driving Distance", os.path.join(str(gdb_path), config.FC_P1_NEW_STATIONS), mpath)
 
             # 6. Write 30-mi vs 15-mi comparison CSV & GDB table
             total_sites = is_us_sites + sr_sites
@@ -547,7 +629,7 @@ def _solve_new_stations_sa_in_env(gdb_path: str, nd_path: str, tm, new_sites_fc:
 
     print(f"  [NA] Solving {config.P1_PRIMARY_DRIVE_MI:.0f}-mi ServiceArea for {n_sites} newly sited V2 stations...")
     sa_new = arcpy.nax.ServiceArea(nd_path)
-    sa_new.travelMode = tm
+    sa_new.travelMode = "Driving Distance"
     sa_new.distanceUnits = arcpy.nax.DistanceUnits.Miles
     sa_new.defaultImpedanceCutoffs = [config.P1_PRIMARY_DRIVE_MI]
     sa_new.outputType = arcpy.nax.ServiceAreaOutputType.Polygons
@@ -603,8 +685,9 @@ def compute_new_stations_service_area(gdb_path: str) -> str:
         with headless_gp_env(gdb_path):
             nd_path = _build_local_network_dataset(gdb_path, force_rebuild=False)
             modes = arcpy.nax.GetTravelModes(nd_path)
-            tm = modes["Driving Distance"] if "Driving Distance" in modes else _ensure_distance_travel_mode(nd_path)
-            return _solve_new_stations_sa_in_env(gdb_path, nd_path, tm, new_sites_fc, mpath)
+            if "Driving Distance" not in modes:
+                _ensure_distance_travel_mode(nd_path)
+            return _solve_new_stations_sa_in_env(gdb_path, nd_path, "Driving Distance", new_sites_fc, mpath)
     finally:
         cleanup_memory(mem_temps)
         arcpy.CheckInExtension("Network")

@@ -293,6 +293,58 @@ def _save_gpkg_gz_archive(roads_fc: str, save_fallback_year: int):
     print(f"  [archive] Saved pre-projected WKID 2927 GPKG archive: {out_gz} ({out_gz.stat().st_size/1024/1024:.2f} MB)")
 
 
+def integrate_missing_wsdot_routes(out_roads: str, gdb_path: str) -> int:
+    """
+    Ensure 100% of WSDOT_SR_Active routes (including rural 3-digit SRs tagged
+    highway=tertiary in OSM such as SR 165, SR 141, SR 142, SR 263, and upper
+    SR 504) are topologically connected inside P1_Network_FD/PNW_Roads.
+    """
+    import arcpy
+
+    wsdot_sr = os.path.join(str(gdb_path), config.FC_WSDOT_SR_ACTIVE)
+    if not arcpy.Exists(wsdot_sr):
+        return 0
+
+    mem_buf = os.path.join("memory", "osm_buf300")
+    mem_miss = os.path.join("memory", "wsdot_miss")
+    mem_sp = os.path.join("memory", "wsdot_miss_sp")
+    mem_full = os.path.join("memory", "wsdot_miss_full")
+    mem_near = os.path.join("memory", "osm_near_miss")
+    mem_plan = os.path.join("memory", "wsdot_osm_plan")
+    cleanup_memory([mem_buf, mem_miss, mem_sp, mem_full, mem_near, mem_plan])
+    try:
+        arcpy.analysis.PairwiseBuffer(out_roads, mem_buf, "300 Feet", dissolve_option="ALL")
+        arcpy.analysis.PairwiseErase(wsdot_sr, mem_buf, mem_miss)
+        arcpy.management.MultipartToSinglepart(mem_miss, mem_sp)
+
+        miss_nums = sorted({
+            str(srn).strip()
+            for (srn, l_ft) in arcpy.da.SearchCursor(mem_sp, ["StateRouteNumber", "SHAPE@LENGTH"])
+            if srn and (l_ft or 0.0) > 528.0
+        })
+        if not miss_nums:
+            return 0
+
+        sr_in = ", ".join(f"'{s}'" for s in miss_nums)
+        sr_lyr = arcpy.management.MakeFeatureLayer(wsdot_sr, "miss_sr_lyr", f"StateRouteNumber IN ({sr_in})")[0]
+        arcpy.management.CopyFeatures(sr_lyr, mem_full)
+        arcpy.management.Delete(sr_lyr)
+
+        rd_lyr = arcpy.management.MakeFeatureLayer(out_roads, "rd_near_lyr")[0]
+        arcpy.management.SelectLayerByLocation(rd_lyr, "WITHIN_A_DISTANCE", mem_full, "500 Feet", "NEW_SELECTION")
+        arcpy.management.CopyFeatures(rd_lyr, mem_near)
+        arcpy.management.DeleteFeatures(rd_lyr)
+        arcpy.management.Delete(rd_lyr)
+
+        arcpy.management.FeatureToLine([mem_near, mem_full], mem_plan, cluster_tolerance="15 Feet")
+        arcpy.management.CalculateField(mem_plan, "Miles", "!shape.length@miles!", "PYTHON3")
+        arcpy.management.Append(mem_plan, out_roads, "NO_TEST")
+        print(f"  [PNW_Roads] Integrated {len(miss_nums)} WSDOT State Routes missing from OSM into routable graph.")
+        return len(miss_nums)
+    finally:
+        cleanup_memory([mem_buf, mem_miss, mem_sp, mem_full, mem_near, mem_plan])
+
+
 def _load_edges_via_cpp_json(edges: list, src_wkid: int, fd_path: str) -> tuple:
     """Load in-memory edge dicts into P1_Network_FD/PNW_Roads via C++ JSONToFeatures + batch Project."""
     import arcpy
@@ -407,6 +459,8 @@ def ingest_pnw_roads(
                 location = used_url
                 print(f"  [Overpass] Downloaded & merged {len(payload['edges']):,} edges ({time.perf_counter()-t0:.1f}s); loading via C++...")
                 out_roads, written = _load_edges_via_cpp_json(payload["edges"], int(payload["wkid"]), fd_path)
+                integrate_missing_wsdot_routes(out_roads, gdb_path)
+                written = int(arcpy.management.GetCount(out_roads)[0])
                 if save_fallback_year is not None:
                     _save_gpkg_gz_archive(out_roads, save_fallback_year)
             except Exception as exc:

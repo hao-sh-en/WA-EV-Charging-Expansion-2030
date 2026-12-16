@@ -274,15 +274,31 @@ def build_p1_methodology_map(
     return res
 
 
-def refresh_p1_method_map(recompute_new_sa: bool = True, aprx_path: str = None):
+def refresh_p1_method_map(
+    recompute_new_sa: bool = True,
+    rebuild_p1: bool = False,
+    aprx_path: str = None,
+):
     """
     Quick single-map refresh for Map_Method_P1_NetworkRange (designed for
     ArcGIS Pro's Python Window without running the full pipeline).
+
+    Set rebuild_p1=True to reload the upgraded PNW_Roads archive (with all
+    missing WSDOT SRs integrated), rebuild PNW_Highway_ND with NO_ELEVATION
+    (fixing disconnected bridges), re-solve Priority 1 + IS/US junction promotion,
+    and update Map_Method_P1_NetworkRange live in Pro (~35–45 seconds).
     """
+    from src.analysis.p1_network_coverage import run_p1_network_coverage
+    from src.ingest.osm_pnw_roads import ingest_pnw_roads
     from src.utils.project_bootstrap import open_or_bootstrap_project
 
     aprx, gdb_path, is_current = open_or_bootstrap_project(aprx_path)
     manifest = ProvenanceManifest.load_json() or ProvenanceManifest(requested_data_year=config.DEFAULT_DATA_YEAR)
+    if rebuild_p1:
+        ingest_pnw_roads(gdb_path, manifest.requested_data_year, manifest, offline=True)
+        run_p1_network_coverage(gdb_path)
+        recompute_new_sa = False  # already solved inside run_p1_network_coverage
+
     res = build_p1_methodology_map(
         aprx, gdb_path, manifest, is_current_pro=is_current, recompute_new_sa=recompute_new_sa
     )
