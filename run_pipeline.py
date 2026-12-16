@@ -99,7 +99,7 @@ from src.snapshots.intermediate_frames import (
     build_p2_methodology_map,
     build_p3_methodology_map,
 )
-from src.utils.project_bootstrap import open_or_bootstrap_project
+from src.utils.project_bootstrap import close_layout_views, open_or_bootstrap_project
 from src.utils.provenance import ProvenanceManifest
 from src.utils.state_check import run_state_report
 
@@ -145,6 +145,9 @@ def run_pipeline(
     active_phases = list(ALL_PHASES) if (not phases or "all" in phases) else list(phases)
     aprx, gdb_path, is_current = open_or_bootstrap_project(aprx_path)
     show_live_ui = bool(is_current and live_ui)
+    if show_live_ui:
+        # Close leftover open Layout tabs up front so MapFrame/Picture updates never deadlock Pro's UI thread
+        close_layout_views(aprx, is_current_pro=True)
 
     print("======================================================================")
     print(

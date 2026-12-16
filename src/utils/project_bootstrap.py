@@ -202,6 +202,23 @@ def open_and_zoom_map_view(m, is_current_pro: bool = False):
         return None
 
 
+def close_layout_views(aprx, wildcard: str = None, is_current_pro: bool = False):
+    """
+    Close open Layout tabs before mutating/exporting layouts inside ArcGIS Pro GUI.
+    Prevents ArcGIS Pro 3.7.3 UI-thread deadlocks on MapFrame rebinding and
+    createPictureElement() while leaving all Map views open. No-op in headless CLI.
+    """
+    if not is_current_pro or aprx is None:
+        return
+    try:
+        if wildcard:
+            aprx.closeViews("LAYOUTS", wildcard)
+        else:
+            aprx.closeViews("LAYOUTS")
+    except Exception:
+        pass
+
+
 def open_layout_view(lyt, is_current_pro: bool = False):
     """
     When running inside ArcGIS Pro's Python Window, open the finished layout tab

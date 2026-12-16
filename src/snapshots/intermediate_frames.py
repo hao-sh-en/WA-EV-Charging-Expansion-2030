@@ -10,6 +10,7 @@ derived — never insets on the final 11" x 17" sheet:
   3. Map_Method_P3_DasymetricWalkshed (400 m L2 walksheds vs. DOR Code 13 apartments & ACS tracts)
 """
 
+import csv
 import os
 import time
 
@@ -32,11 +33,13 @@ from src.cartography.cim_helpers import (
     reorder_operational_layers,
     set_polygon_symbol_colors,
 )
+from src.snapshots.p1_method_chart import render_p1_methodology_chart
 from src.snapshots.p2_q3_chart import (
     partition_wsdot_aadt_rainbow,
     render_p2_q3_cutoff_chart,
 )
-from src.utils.project_bootstrap import open_and_zoom_map_view, safe_save_aprx
+from src.snapshots.p3_method_chart import render_p3_methodology_chart
+from src.utils.project_bootstrap import close_layout_views, open_and_zoom_map_view, safe_save_aprx
 from src.utils.provenance import ProvenanceManifest
 
 
@@ -100,14 +103,23 @@ def _export_methodology_plate(aprx, m, plate_layout_name, title, subtitle, capti
     Create/refresh a clean 11" x 8.5" landscape plate layout and export 300 DPI PNG + PDF.
     Preserves Plate_MapFrame in-place when updating an existing layout (ArcGIS Pro 3.7 Pitfall #8 safe).
     """
+    # Close this layout tab if currently open in Pro GUI to avoid WPF/createPictureElement deadlocks
+    close_layout_views(aprx, plate_layout_name, is_current_pro=is_current_pro)
+    print(f"  [plate] Updating '{plate_layout_name}'...", flush=True)
+
     W, H = 11.0, 8.5
     existing = [l for l in aprx.listLayouts() if l.name == plate_layout_name]
     preserved_mf = None
+    preserved_chart = None
     if existing:
         lyt = existing[0]
         for el in list(lyt.listElements()):
-            if getattr(el, "name", "") == "Plate_MapFrame":
+            ename = getattr(el, "name", "")
+            if ename == "Plate_MapFrame":
                 preserved_mf = el
+                continue
+            if ename == "Plate_Chart" and bottom_chart_png and os.path.exists(bottom_chart_png):
+                preserved_chart = el
                 continue
             try:
                 lyt.deleteElement(el)
@@ -189,13 +201,27 @@ def _export_methodology_plate(aprx, m, plate_layout_name, title, subtitle, capti
             mf.setDefinition(mf_cim)
 
     if bottom_chart_png and os.path.exists(bottom_chart_png):
-        aprx.createPictureElement(
-            lyt,
-            rect_polygon(0.30, chart_y, 10.40, chart_h),
-            bottom_chart_png,
-            name="Plate_Chart",
-            lock_aspect_ratio=True,
-        )
+        if preserved_chart is not None:
+            try:
+                preserved_chart.sourceImage = bottom_chart_png
+                preserved_chart.elementPositionX = 0.30
+                preserved_chart.elementPositionY = chart_y
+                preserved_chart.elementWidth = 10.40
+                preserved_chart.elementHeight = chart_h
+            except Exception:
+                try:
+                    lyt.deleteElement(preserved_chart)
+                except Exception:
+                    pass
+                preserved_chart = None
+        if preserved_chart is None:
+            aprx.createPictureElement(
+                lyt,
+                rect_polygon(0.30, chart_y, 10.40, chart_h),
+                bottom_chart_png,
+                name="Plate_Chart",
+                lock_aspect_ratio=True,
+            )
         _add_rect("Plate_Chart_Border", 0.30, chart_y, 10.40, chart_h, None, config.C_BORDER, 0.65)
 
     # Bottom methodology legend / explanation strip
@@ -205,8 +231,14 @@ def _export_methodology_plate(aprx, m, plate_layout_name, title, subtitle, capti
     config.FRAMES_EXPORT_DIR.mkdir(parents=True, exist_ok=True)
     png_path = str(config.FRAMES_EXPORT_DIR / f"{base_filename}.png")
     pdf_path = str(config.FRAMES_EXPORT_DIR / f"{base_filename}.pdf")
+    print(f"  [plate] Exporting 300 DPI PNG/PDF for '{plate_layout_name}'...", flush=True)
     lyt.exportToPNG(png_path, resolution=300)
-    lyt.exportToPDF(pdf_path, resolution=300, image_quality="BEST", embed_fonts=True)
+    try:
+        lyt.exportToPDF(pdf_path, resolution=300, image_quality="BEST", embed_fonts=True)
+    except OSError:
+        alt_pdf = str(config.FRAMES_EXPORT_DIR / f"{base_filename}_updated.pdf")
+        lyt.exportToPDF(alt_pdf, resolution=300, image_quality="BEST", embed_fonts=True)
+        pdf_path = alt_pdf
     return {"map": m.name, "layout": lyt.name, "png": png_path, "pdf": pdf_path}
 
 
@@ -291,6 +323,62 @@ def build_p1_methodology_map(
     ])
     open_and_zoom_map_view(m, is_current_pro=is_current_pro)
 
+    # Read live P1 coverage & siting stats from GDB for the Plate 1 detail chart
+    p1_stats = {
+        "total_sr_miles": 0.0,
+        "gaps_15mi_count": 0,
+        "gaps_15mi_miles": 0.0,
+        "gaps_30mi_count": 0,
+        "gaps_30mi_miles": 0.0,
+        "isus_gap_miles": 0.0,
+        "sr_gap_miles": 0.0,
+        "isus_sites": 0,
+        "sr_sites": 0,
+        "isus_ports": 0,
+        "sr_ports": 0,
+    }
+    sr_fc = os.path.join(str(gdb_path), config.FC_WSDOT_SR_ACTIVE)
+    if arcpy.Exists(sr_fc):
+        with arcpy.da.SearchCursor(sr_fc, ["SHAPE@LENGTH"]) as cur:
+            p1_stats["total_sr_miles"] = sum(float(r[0] or 0.0) / 5280.0 for r in cur)
+    g15_fc = os.path.join(str(gdb_path), config.FC_P1_GAPS_15MI)
+    if arcpy.Exists(g15_fc):
+        with arcpy.da.SearchCursor(g15_fc, ["Gap_Miles"]) as cur:
+            for (mi,) in cur:
+                p1_stats["gaps_15mi_count"] += 1
+                p1_stats["gaps_15mi_miles"] += float(mi or 0.0)
+    g30_fc = os.path.join(str(gdb_path), config.FC_P1_GAPS_30MI)
+    if arcpy.Exists(g30_fc):
+        with arcpy.da.SearchCursor(g30_fc, ["RT_TYPEA", "Gap_Miles"]) as cur:
+            for rt, mi in cur:
+                m_val = float(mi or 0.0)
+                p1_stats["gaps_30mi_count"] += 1
+                p1_stats["gaps_30mi_miles"] += m_val
+                if str(rt or "").upper() in ("IS", "US"):
+                    p1_stats["isus_gap_miles"] += m_val
+                else:
+                    p1_stats["sr_gap_miles"] += m_val
+    sites_fc = os.path.join(str(gdb_path), config.FC_P1_NEW_STATIONS)
+    if arcpy.Exists(sites_fc):
+        with arcpy.da.SearchCursor(sites_fc, ["New_Ports"]) as cur:
+            for (np_val,) in cur:
+                p_cnt = int(np_val or 2)
+                if p_cnt >= 4:
+                    p1_stats["isus_sites"] += 1
+                    p1_stats["isus_ports"] += p_cnt
+                else:
+                    p1_stats["sr_sites"] += 1
+                    p1_stats["sr_ports"] += p_cnt
+
+    config.FRAMES_EXPORT_DIR.mkdir(parents=True, exist_ok=True)
+    p1_chart_out = render_p1_methodology_chart(
+        stats=p1_stats,
+        data_year=manifest.requested_data_year,
+        standalone_png=str(config.FRAMES_EXPORT_DIR / "Chart_P1_Network_Coverage_Siting.png"),
+        standalone_pdf=str(config.FRAMES_EXPORT_DIR / "Chart_P1_Network_Coverage_Siting.pdf"),
+        panel_png=str(config.FRAMES_EXPORT_DIR / "Chart_P1_Network_Coverage_Siting_panel.png"),
+    )
+
     res = _export_methodology_plate(
         aprx, m,
         "Plate_Method_P1_NetworkRange",
@@ -301,7 +389,10 @@ def build_p1_methodology_map(
         "(Jade-Moss Diamonds = 4-port IS/US; Moss Crosses = 2-port SR).",
         "Method_Plate_P1_NetworkRange",
         is_current_pro=is_current_pro,
+        bottom_chart_png=p1_chart_out.get("panel_png"),
+        bottom_chart_height=2.08,
     )
+    res.update(p1_chart_out)
     safe_save_aprx(aprx, is_current_pro=is_current_pro)
     return res
 
@@ -309,6 +400,7 @@ def build_p1_methodology_map(
 def refresh_p1_method_map(
     recompute_new_sa: bool = True,
     rebuild_p1: bool = False,
+    open_plate: bool = True,
     aprx_path: str = None,
 ):
     """
@@ -322,7 +414,7 @@ def refresh_p1_method_map(
     """
     from src.analysis.p1_network_coverage import run_p1_network_coverage
     from src.ingest.osm_pnw_roads import ingest_pnw_roads
-    from src.utils.project_bootstrap import open_or_bootstrap_project
+    from src.utils.project_bootstrap import open_layout_view, open_or_bootstrap_project
 
     aprx, gdb_path, is_current = open_or_bootstrap_project(aprx_path)
     manifest = ProvenanceManifest.load_json() or ProvenanceManifest(requested_data_year=config.DEFAULT_DATA_YEAR)
@@ -334,7 +426,11 @@ def refresh_p1_method_map(
     res = build_p1_methodology_map(
         aprx, gdb_path, manifest, is_current_pro=is_current, recompute_new_sa=recompute_new_sa
     )
-    print(f"[ok] Updated '{res['map']}' and exported plate: {res['png']}")
+    if open_plate and is_current:
+        lyts = [l for l in aprx.listLayouts() if l.name == res["layout"]]
+        if lyts:
+            open_layout_view(lyts[0], is_current_pro=is_current)
+    print(f"[ok] Updated '{res['map']}', plate: {res['png']}, chart: {res.get('chart_png')}")
     return None
 
 
@@ -542,6 +638,52 @@ def build_p3_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest, 
     ])
     open_and_zoom_map_view(m, is_current_pro=is_current_pro)
 
+    # Read live P3 county dasymetric & Hamilton allocation metrics from GDB
+    p3_county_rows = []
+    p3_fc = os.path.join(str(gdb_path), config.FC_P3_COUNTIES_L2)
+    if arcpy.Exists(p3_fc):
+        with arcpy.da.SearchCursor(
+            p3_fc,
+            ["County", "MF5_Renter_Tot", "MF5_Renter_Srv", "MF5_Renter_Uns", "Pct_Uns_MF5R", "P3_New_L2_Ports"],
+        ) as cur:
+            for cty, tot, srv, uns, pct_u, ports in cur:
+                p3_county_rows.append({
+                    "County": cty or "",
+                    "MF5_Renter_Tot": int(tot or 0),
+                    "MF5_Renter_Srv": int(srv or 0),
+                    "MF5_Renter_Uns": int(uns or 0),
+                    "Pct_Uns_MF5R": float(pct_u or 0.0),
+                    "P3_New_L2_Ports": int(ports or 0),
+                })
+
+    # Compute exact tract-area fallback % from P3_Method_Comparison_39Counties.csv if present
+    fallback_pct = 0.77
+    comp_csv = config.EXPORTS_DIR / "P3_Method_Comparison_39Counties.csv"
+    if comp_csv.exists():
+        try:
+            with open(comp_csv, "r", encoding="utf-8") as fh:
+                fb_sum = 0
+                tot_sum = 0
+                for row in csv.DictReader(fh):
+                    fb_sum += int(float(row.get("A3_FB_Renters") or 0))
+                    tot_sum += int(float(row.get("A3_MF5R_Tot") or 0))
+                if tot_sum > 0:
+                    fallback_pct = round(fb_sum / float(tot_sum) * 100.0, 2)
+        except Exception:
+            pass
+
+    config.FRAMES_EXPORT_DIR.mkdir(parents=True, exist_ok=True)
+    p3_chart_out = {}
+    if p3_county_rows:
+        p3_chart_out = render_p3_methodology_chart(
+            county_rows=p3_county_rows,
+            fallback_pct=fallback_pct,
+            data_year=manifest.requested_data_year,
+            standalone_png=str(config.FRAMES_EXPORT_DIR / "Chart_P3_Dasymetric_Allocation.png"),
+            standalone_pdf=str(config.FRAMES_EXPORT_DIR / "Chart_P3_Dasymetric_Allocation.pdf"),
+            panel_png=str(config.FRAMES_EXPORT_DIR / "Chart_P3_Dasymetric_Allocation_panel.png"),
+        )
+
     res = _export_methodology_plate(
         aprx, m,
         "Plate_Method_P3_DasymetricWalkshed",
@@ -552,22 +694,29 @@ def build_p3_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest, 
         "(blue = existing coverage, consistent with Plate 1). Renters are anchored proportionally to Code 13 apartment area inside vs. outside the walkshed.",
         "Method_Plate_P3_DasymetricWalkshed",
         is_current_pro=is_current_pro,
+        bottom_chart_png=p3_chart_out.get("panel_png"),
+        bottom_chart_height=2.08,
     )
+    res.update(p3_chart_out)
     safe_save_aprx(aprx, is_current_pro=is_current_pro)
     return res
 
 
-def refresh_p3_method_map(aprx_path: str = None):
+def refresh_p3_method_map(open_plate: bool = True, aprx_path: str = None):
     """
     Quick single-map refresh for Map_Method_P3_DasymetricWalkshed
     (designed for ArcGIS Pro's Python Window without running the full pipeline).
     """
-    from src.utils.project_bootstrap import open_or_bootstrap_project
+    from src.utils.project_bootstrap import open_layout_view, open_or_bootstrap_project
 
     aprx, gdb_path, is_current = open_or_bootstrap_project(aprx_path)
     manifest = ProvenanceManifest.load_json() or ProvenanceManifest(requested_data_year=config.DEFAULT_DATA_YEAR)
     res = build_p3_methodology_map(aprx, gdb_path, manifest, is_current_pro=is_current)
-    print(f"[ok] Updated '{res['map']}' and exported plate: {res['png']}")
+    if open_plate and is_current:
+        lyts = [l for l in aprx.listLayouts() if l.name == res["layout"]]
+        if lyts:
+            open_layout_view(lyts[0], is_current_pro=is_current)
+    print(f"[ok] Updated '{res['map']}', plate: {res['png']}, chart: {res.get('chart_png')}")
     return None
 
 
