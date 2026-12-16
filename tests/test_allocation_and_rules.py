@@ -67,9 +67,11 @@ def test_provenance_fallback_formatting():
         fell_back=True, record_count=3784, vintage_label="2025",
     ))
     strip = m.format_sources_strip()
+    plate_cred = m.format_plate_credits_line()
     caveat = m.format_fallback_caveat()
     assert "WSDOT AADT (2025*)" in strip
-    assert "Google Gemini 4 Neon" in strip
+    assert "Prepared for WA Governor / WSDOT | Author: UW GIS · Hao Shen · Dec 2026 | Assisted by Gemini 4 Neon" in strip
+    assert "Prepared for WA Governor / WSDOT | Author: UW GIS · Hao Shen · Dec 2026 | Assisted by Gemini 4 Neon" in plate_cred
     assert "prior-year fallback from 2026" in caveat
 
 
@@ -200,6 +202,28 @@ def test_p1_and_p3_methodology_charts(tmp_path):
     assert Path(p3_out["chart_png"]).stat().st_size > 10_000
     assert Path(p3_out["panel_png"]).stat().st_size > 10_000
     assert "matplotlib.pyplot" not in sys.modules
+
+
+def test_2026_default_and_2025_archive_preservation():
+    import config
+
+    assert config.DEFAULT_DATA_YEAR == 2026
+    assert config.DEFAULT_USE_CACHED_DATA is True
+
+    # 2026 target picks 2026 AFDC & supercharge and falls back cleanly to 2025 WSDOT AADT
+    d_afdc_26, y_afdc_26 = find_local_archive_dir("AFDC", 2026)
+    assert y_afdc_26 == 2026 and d_afdc_26.name == "2026"
+    d_sc_26, y_sc_26 = find_local_archive_dir("supercharge", 2026)
+    assert y_sc_26 == 2026 and d_sc_26.name == "2026"
+    d_aadt_26, y_aadt_26 = find_local_archive_dir("WSDOT_AADT", 2026)
+    assert y_aadt_26 == 2025 and d_aadt_26.name == "2025"
+
+    # 2025 archives remain preserved and selectable when targeting 2025
+    d_afdc_25, y_afdc_25 = find_local_archive_dir("AFDC", 2025)
+    assert y_afdc_25 == 2025 and d_afdc_25.name == "2025"
+    d_sc_25, y_sc_25 = find_local_archive_dir("supercharge", 2025)
+    assert y_sc_25 == 2025 and d_sc_25.name == "2025"
+
 
 
 

@@ -103,15 +103,31 @@ class ProvenanceManifest:
         ]
         line = (
             "Sources: " + " · ".join(parts)
-            + " | NAD 1983 HARN WA StatePlane S. (WKID 2927)"
+            + " | WKID 2927"
             + f" | Target: {self.requested_data_year}"
         )
         if cached_all:
             line += " (cached; *yr fallback)" if self.any_year_fallback() else " (cached)"
         elif self.any_fallback():
             line += " (*fallback)"
-        line += " | WA Governor / WSDOT · AI Assistance: Google Gemini 4 Neon"
+        line += (
+            " | Prepared for WA Governor / WSDOT"
+            " | Author: UW GIS · Hao Shen · Dec 2026"
+            " | Assisted by Gemini 4 Neon"
+        )
         return line
+
+    def format_plate_credits_line(self) -> str:
+        """Build a concise single-line credit footer for intermediate methodology plates."""
+        cached_all = self.is_cached_mode()
+        mode_tag = (
+            " (cached; *prior-yr fallback)" if (cached_all and self.any_year_fallback())
+            else (" (cached)" if cached_all else (" (*fallback)" if self.any_fallback() else ""))
+        )
+        return (
+            f"Projection: NAD 1983 HARN WA StatePlane S. (WKID 2927) · Target: {self.requested_data_year}{mode_tag}"
+            " | Prepared for WA Governor / WSDOT | Author: UW GIS · Hao Shen · Dec 2026 | Assisted by Gemini 4 Neon"
+        )
 
     def format_fallback_caveat(self) -> str:
         """Return a concise caveat bullet summarizing any year/offline fallbacks."""

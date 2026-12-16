@@ -16,12 +16,14 @@ Usage inside ArcGIS Pro Python Window (Recommended):
     import sys
     sys.path.insert(0, r"C:\\path\\to\\WA-EV-Charging-Expansion-2030")
     import run_pipeline
-    run_pipeline.run(year=2025)                  # live keyless data + real-time Pro UI
-    run_pipeline.run(year=2025, offline=True)    # offline using bundled data/2025/ archives
+    run_pipeline.run()                           # default: DATA_YEAR=2026, offline=True (bundled archives)
+    run_pipeline.run(year=2025, offline=True)    # reproduce 2025 baseline using preserved data/*/2025/ archives
+    run_pipeline.run(year=2026, offline=False)   # live keyless public APIs + real-time Pro UI
 
 Optional Headless CLI Usage:
+    python run_pipeline.py --year 2026 --phase all
     python run_pipeline.py --year 2025 --phase all
-    python run_pipeline.py --offline --phase all
+    python run_pipeline.py --live --phase all
 """
 
 import argparse
@@ -34,7 +36,7 @@ import time
 # =============================================================================
 # Global User-Adjustable Settings (also overridable via run(...) / CLI flags)
 # =============================================================================
-DATA_YEAR = 2025
+DATA_YEAR = 2026
 USE_CACHED_DATA = True  # True = use bundled data/<SOURCE>/<YEAR>/ archives (fast, no live pulls); False = pull live APIs
 
 
@@ -99,7 +101,7 @@ from src.snapshots.intermediate_frames import (
     build_p2_methodology_map,
     build_p3_methodology_map,
 )
-from src.utils.project_bootstrap import close_layout_views, open_or_bootstrap_project
+from src.utils.project_bootstrap import close_layout_views, open_layout_view, open_or_bootstrap_project
 from src.utils.provenance import ProvenanceManifest
 from src.utils.state_check import run_state_report
 
@@ -118,6 +120,57 @@ def _save_summary(summary: dict):
     config.EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
     with open(config.RUN_SUMMARY_JSON_PATH, "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2)
+
+
+def _fmt_size(n_bytes: int) -> str:
+    if n_bytes >= 1024 * 1024:
+        return f"{n_bytes / (1024.0 * 1024.0):.2f} MB"
+    return f"{n_bytes / 1024.0:.1f} KB"
+
+
+def _print_export_manifest(export_root: Path = None):
+    """Print a concise, grouped manifest of deliverables generated under exports/."""
+    root = Path(export_root or config.EXPORTS_DIR)
+    if not root.exists():
+        return
+    files = sorted(
+        (p for p in root.rglob("*") if p.is_file() and not p.name.endswith("_panel.png")),
+        key=lambda p: p.relative_to(root).as_posix().lower(),
+    )
+    if not files:
+        return
+
+    groups = [
+        ("Executive Briefing & Legend", []),
+        ("Methodology Plates (300 DPI)", []),
+        ("Standalone Methodology Charts", []),
+        ("Data Tables & Provenance", []),
+        ("Other Exports", []),
+    ]
+    for p in files:
+        rel = p.relative_to(root).as_posix()
+        nm = p.name
+        if nm.startswith("WA_EV_Expansion_") or nm.startswith("legend_"):
+            groups[0][1].append((rel, p.stat().st_size))
+        elif nm.startswith("Method_Plate_"):
+            groups[1][1].append((rel, p.stat().st_size))
+        elif nm.startswith("Chart_"):
+            groups[2][1].append((rel, p.stat().st_size))
+        elif p.suffix.lower() in (".csv", ".json", ".txt"):
+            groups[3][1].append((rel, p.stat().st_size))
+        else:
+            groups[4][1].append((rel, p.stat().st_size))
+
+    print(f"\n  Exported Assets ({root}):")
+    total_files = 0
+    for heading, items in groups:
+        if not items:
+            continue
+        print(f"    [{heading}]")
+        for rel, sz in items:
+            print(f"      - {rel:<56s} ({_fmt_size(sz)})")
+            total_files += 1
+    print(f"    Total: {total_files} files")
 
 
 def run_pipeline(
@@ -280,6 +333,19 @@ def run_pipeline(
         )
         _save_summary(summary)
 
+    if show_live_ui:
+        # Open all finished intermediate methodology plate layouts + executive layout (last = front tab)
+        # AFTER all exports finish so ArcGIS Pro never hits cross-view UI-thread deadlocks.
+        lyt_by_name = {l.name: l for l in aprx.listLayouts()}
+        for pname in (
+            "Plate_Method_P1_NetworkRange",
+            "Plate_Method_P2_CongestionAADT",
+            "Plate_Method_P3_DasymetricWalkshed",
+            config.LAYOUT_EXECUTIVE,
+        ):
+            if pname in lyt_by_name:
+                open_layout_view(lyt_by_name[pname], is_current_pro=True)
+
     if state_report:
         rep_out = config.EXPORTS_DIR / f"arcgis_pro_state_report_v2_{data_year}.txt"
         run_state_report(str(rep_out))
@@ -300,6 +366,7 @@ def run_pipeline(
         )
     if summary.get("layout", {}).get("pdf_path"):
         print(f"  Executive PDF: {summary['layout']['pdf_path']}")
+    _print_export_manifest(config.EXPORTS_DIR)
     if is_current:
         print("  Tip: Inspect the open Map & Layout tabs in ArcGIS Pro, then press Ctrl+S to save your project.")
     return summary

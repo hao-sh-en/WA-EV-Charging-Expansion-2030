@@ -26,6 +26,7 @@ from src.cartography.cim_helpers import (
     ensure_light_gray_basemap,
     ensure_map,
     ensure_unique_value_renderer,
+    line_polyline,
     make_solid_fill,
     make_solid_stroke,
     mutate_point_marker_in_place,
@@ -98,10 +99,11 @@ def _style_muted_highways(lyr):
 
 def _export_methodology_plate(aprx, m, plate_layout_name, title, subtitle, caption, base_filename,
                               is_current_pro: bool = False, bottom_chart_png: str = None,
-                              bottom_chart_height: float = 2.08):
+                              bottom_chart_height: float = 2.04, credits_line: str = None):
     """
     Create/refresh a clean 11" x 8.5" landscape plate layout and export 300 DPI PNG + PDF.
-    Preserves Plate_MapFrame in-place when updating an existing layout (ArcGIS Pro 3.7 Pitfall #8 safe).
+    Preserves Plate_MapFrame & Plate_Chart in-place (with BOTTOM_LEFT_CORNER anchor lock)
+    when updating an existing layout (ArcGIS Pro 3.7 Pitfall #8 safe).
     """
     # Close this layout tab if currently open in Pro GUI to avoid WPF/createPictureElement deadlocks
     close_layout_views(aprx, plate_layout_name, is_current_pro=is_current_pro)
@@ -157,17 +159,17 @@ def _export_methodology_plate(aprx, m, plate_layout_name, title, subtitle, capti
     _add_txt("Plate_Title", 0.48, 7.92, 10.10, 0.28, title, 13.0, "Bold", config.C_INK)
     _add_txt("Plate_Sub", 0.48, 7.67, 10.10, 0.22, subtitle, 8.5, "Regular", config.C_MUTED)
 
-    # Geometry: full map frame, or map frame + bottom chart strip (e.g., Plate 2 Q3 bar chart)
+    # Geometry: full map frame, or map frame + bottom chart strip (e.g., Plate 1/2/3 detail charts)
     if bottom_chart_png and os.path.exists(bottom_chart_png):
-        chart_y = 0.88
+        chart_y = 0.94
         chart_h = float(bottom_chart_height)
         mf_y = chart_y + chart_h + 0.08
         mf_h = 7.54 - mf_y
     else:
         chart_y = None
         chart_h = 0.0
-        mf_y = 0.92
-        mf_h = 6.58
+        mf_y = 0.94
+        mf_h = 6.60
 
     xmin, ymin, xmax, ymax = config.WA_EXTENT_2927
     dx, dy = (xmax - xmin) * 0.05, (ymax - ymin) * 0.05
@@ -180,6 +182,7 @@ def _export_methodology_plate(aprx, m, plate_layout_name, title, subtitle, capti
         if getattr(mf, "map", None) is None or getattr(mf.map, "name", None) != m.name:
             mf.map = m
         try:
+            mf.setAnchor("BOTTOM_LEFT_CORNER")
             if (
                 abs(float(mf.elementPositionY) - mf_y) > 0.02
                 or abs(float(mf.elementHeight) - mf_h) > 0.02
@@ -201,32 +204,46 @@ def _export_methodology_plate(aprx, m, plate_layout_name, title, subtitle, capti
             mf.setDefinition(mf_cim)
 
     if bottom_chart_png and os.path.exists(bottom_chart_png):
-        if preserved_chart is not None:
+        pic = preserved_chart
+        if pic is not None:
             try:
-                preserved_chart.sourceImage = bottom_chart_png
-                preserved_chart.elementPositionX = 0.30
-                preserved_chart.elementPositionY = chart_y
-                preserved_chart.elementWidth = 10.40
-                preserved_chart.elementHeight = chart_h
+                pic.sourceImage = bottom_chart_png
             except Exception:
                 try:
-                    lyt.deleteElement(preserved_chart)
+                    lyt.deleteElement(pic)
                 except Exception:
                     pass
-                preserved_chart = None
-        if preserved_chart is None:
-            aprx.createPictureElement(
+                pic = None
+        if pic is None:
+            pic = aprx.createPictureElement(
                 lyt,
                 rect_polygon(0.30, chart_y, 10.40, chart_h),
                 bottom_chart_png,
                 name="Plate_Chart",
                 lock_aspect_ratio=True,
             )
+        # CRITICAL: lock anchor to BOTTOM_LEFT_CORNER before setting X/Y so re-runs never shift chart off-page!
+        try:
+            pic.setAnchor("BOTTOM_LEFT_CORNER")
+            pic.elementPositionX = 0.30
+            pic.elementPositionY = chart_y
+            pic.elementWidth = 10.40
+            pic.elementHeight = chart_h
+        except Exception:
+            pass
         _add_rect("Plate_Chart_Border", 0.30, chart_y, 10.40, chart_h, None, config.C_BORDER, 0.65)
 
-    # Bottom methodology legend / explanation strip
-    _add_rect("Plate_Footer", 0.30, 0.28, 10.40, 0.54, config.C_CARD_BG, config.C_BORDER, 0.65)
-    _add_txt("Plate_Caption", 0.44, 0.32, 10.12, 0.46, caption, 8.0, "Regular", config.C_BODY)
+    # Bottom methodology legend / explanation & credits strip
+    _add_rect("Plate_Footer", 0.30, 0.20, 10.40, 0.68, config.C_CARD_BG, config.C_BORDER, 0.65)
+    if credits_line:
+        _add_txt("Plate_Caption", 0.44, 0.46, 10.12, 0.39, caption, 8.0, "Regular", config.C_BODY)
+        div = aprx.createGraphicElement(lyt, line_polyline(0.44, 0.43, 10.56, 0.43), name="Plate_Credits_Divider")
+        div_cim = div.getDefinition(config.CIM_VERSION)
+        div_cim.graphic.symbol.symbol.symbolLayers = [make_solid_stroke(config.C_BORDER, 0.55)]
+        div.setDefinition(div_cim)
+        _add_txt("Plate_Credits", 0.44, 0.22, 10.12, 0.19, credits_line, 8.0, "Regular", config.C_MUTED)
+    else:
+        _add_txt("Plate_Caption", 0.44, 0.26, 10.12, 0.56, caption, 8.0, "Regular", config.C_BODY)
 
     config.FRAMES_EXPORT_DIR.mkdir(parents=True, exist_ok=True)
     png_path = str(config.FRAMES_EXPORT_DIR / f"{base_filename}.png")
@@ -390,7 +407,8 @@ def build_p1_methodology_map(
         "Method_Plate_P1_NetworkRange",
         is_current_pro=is_current_pro,
         bottom_chart_png=p1_chart_out.get("panel_png"),
-        bottom_chart_height=2.08,
+        bottom_chart_height=2.04,
+        credits_line=manifest.format_plate_credits_line(),
     )
     res.update(p1_chart_out)
     safe_save_aprx(aprx, is_current_pro=is_current_pro)
@@ -567,7 +585,8 @@ def build_p2_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest, 
         "Method_Plate_P2_CongestionAADT",
         is_current_pro=is_current_pro,
         bottom_chart_png=chart_out.get("panel_png"),
-        bottom_chart_height=2.08,
+        bottom_chart_height=2.04,
+        credits_line=manifest.format_plate_credits_line(),
     )
     res.update(chart_out)
     safe_save_aprx(aprx, is_current_pro=is_current_pro)
@@ -689,13 +708,14 @@ def build_p3_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest, 
         "Plate_Method_P3_DasymetricWalkshed",
         f"Methodology Plate 3: Priority 3 Binary Dasymetric Walkshed Anchoring ({manifest.requested_data_year})",
         "400 m (~5-min walk) dissolved existing public Level 2 walksheds (blue) intersected with WaTech DOR Code 13 apartments & ACS B25032 tracts",
-        "Key: Light neutral polygons = ACS B25032 5+ unit renter Census tracts | Rose-red footprints = WaTech DOR Code 13 apartment parcels "
-        "(excludes Code 14 condos per RCW 64.90.513 & Code 16 hotels) | Blue circles & halos = existing unrestricted public L2 stations & 400 m walksheds "
-        "(blue = existing coverage, consistent with Plate 1). Renters are anchored proportionally to Code 13 apartment area inside vs. outside the walkshed.",
+        "Key: Neutral polygons = ACS B25032 5+ unit renter tracts | Rose-red footprints = WaTech DOR Code 13 apartments "
+        "(excludes Code 14 condos per RCW 64.90.513 & Code 16 hotels) | Blue circles & halos = existing public L2 stations & 400 m walksheds "
+        "(consistent with Plate 1); renters anchored proportionally by Code 13 area inside/outside walkshed.",
         "Method_Plate_P3_DasymetricWalkshed",
         is_current_pro=is_current_pro,
         bottom_chart_png=p3_chart_out.get("panel_png"),
-        bottom_chart_height=2.08,
+        bottom_chart_height=2.04,
+        credits_line=manifest.format_plate_credits_line(),
     )
     res.update(p3_chart_out)
     safe_save_aprx(aprx, is_current_pro=is_current_pro)
