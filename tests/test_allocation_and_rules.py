@@ -118,3 +118,88 @@ def test_run_pipeline_syntax_and_exec_repo_resolution(monkeypatch):
     exec(src[start:end], ns)
     assert ns["_resolve_repo_root"]() == REPO_ROOT.resolve()
 
+
+def test_wsdot_aadt_rainbow_partition_and_q3_chart(tmp_path):
+    from src.snapshots.p2_q3_chart import (
+        partition_wsdot_aadt_rainbow,
+        render_p2_q3_cutoff_chart,
+    )
+
+    # Confirm headless Matplotlib only (never matplotlib.pyplot per ArcGIS Pro Pitfall #7)
+    assert "matplotlib.pyplot" not in sys.modules
+
+    below, q3plus = partition_wsdot_aadt_rainbow(28000)
+    assert len(below) == 5 and len(q3plus) == 4
+    assert below[-1]["upper_incl"] == 27999
+    assert q3plus[0]["lower_incl"] == 28000
+    assert below[0]["hex"] == "#0000FF" and q3plus[-1]["hex"] == "#D90000"
+    assert all(not b["is_q3_plus"] for b in below)
+    assert all(q["is_q3_plus"] for q in q3plus)
+
+    # Verify rendering on a realistic skewed AADT sample produces valid PNGs
+    sample = [1200] * 30 + [4000] * 20 + [8000] * 25 + [15000] * 25 + [24000] * 15 + [35000] * 15 + [60000] * 12 + [110000] * 8 + [190000] * 5
+    out = render_p2_q3_cutoff_chart(
+        sample,
+        q3_aadt=28000,
+        data_year=2025,
+        standalone_png=str(tmp_path / "q3_full.png"),
+        standalone_pdf=str(tmp_path / "q3_full.pdf"),
+        panel_png=str(tmp_path / "q3_panel.png"),
+        eligible_clusters=61,
+        total_clusters=186,
+    )
+    assert Path(out["chart_png"]).stat().st_size > 10_000
+    assert Path(out["chart_pdf"]).stat().st_size > 5_000
+    assert Path(out["panel_png"]).stat().st_size > 10_000
+    assert "matplotlib.pyplot" not in sys.modules
+
+
+def test_p1_and_p3_methodology_charts(tmp_path):
+    from src.snapshots.p1_method_chart import render_p1_methodology_chart
+    from src.snapshots.p3_method_chart import render_p3_methodology_chart
+
+    p1_out = render_p1_methodology_chart(
+        stats={
+            "total_sr_miles": 7060.0,
+            "gaps_15mi_count": 263,
+            "gaps_15mi_miles": 2610.0,
+            "gaps_30mi_count": 88,
+            "gaps_30mi_miles": 877.7,
+            "isus_gap_miles": 220.4,
+            "sr_gap_miles": 657.3,
+            "isus_sites": 4,
+            "sr_sites": 26,
+            "isus_ports": 16,
+            "sr_ports": 52,
+        },
+        data_year=2025,
+        standalone_png=str(tmp_path / "p1_full.png"),
+        standalone_pdf=str(tmp_path / "p1_full.pdf"),
+        panel_png=str(tmp_path / "p1_panel.png"),
+    )
+    assert Path(p1_out["chart_png"]).stat().st_size > 10_000
+    assert Path(p1_out["panel_png"]).stat().st_size > 10_000
+
+    p3_rows = [
+        {"County": "King", "MF5_Renter_Tot": 283133, "MF5_Renter_Srv": 139434, "MF5_Renter_Uns": 143699, "Pct_Uns_MF5R": 50.75, "P3_New_L2_Ports": 128},
+        {"County": "Snohomish", "MF5_Renter_Tot": 52897, "MF5_Renter_Srv": 3814, "MF5_Renter_Uns": 49083, "Pct_Uns_MF5R": 92.79, "P3_New_L2_Ports": 44},
+        {"County": "Pierce", "MF5_Renter_Tot": 55415, "MF5_Renter_Srv": 10872, "MF5_Renter_Uns": 44543, "Pct_Uns_MF5R": 80.38, "P3_New_L2_Ports": 40},
+        {"County": "Spokane", "MF5_Renter_Tot": 40500, "MF5_Renter_Srv": 8850, "MF5_Renter_Uns": 31650, "Pct_Uns_MF5R": 78.15, "P3_New_L2_Ports": 28},
+        {"County": "Clark", "MF5_Renter_Tot": 30670, "MF5_Renter_Srv": 6421, "MF5_Renter_Uns": 24249, "Pct_Uns_MF5R": 79.07, "P3_New_L2_Ports": 22},
+        {"County": "Thurston", "MF5_Renter_Tot": 15200, "MF5_Renter_Srv": 4160, "MF5_Renter_Uns": 11040, "Pct_Uns_MF5R": 72.63, "P3_New_L2_Ports": 10},
+        {"County": "Garfield", "MF5_Renter_Tot": 19, "MF5_Renter_Srv": 0, "MF5_Renter_Uns": 19, "Pct_Uns_MF5R": 100.0, "P3_New_L2_Ports": 0},
+    ]
+    p3_out = render_p3_methodology_chart(
+        county_rows=p3_rows,
+        fallback_pct=0.77,
+        data_year=2025,
+        standalone_png=str(tmp_path / "p3_full.png"),
+        standalone_pdf=str(tmp_path / "p3_full.pdf"),
+        panel_png=str(tmp_path / "p3_panel.png"),
+    )
+    assert Path(p3_out["chart_png"]).stat().st_size > 10_000
+    assert Path(p3_out["panel_png"]).stat().st_size > 10_000
+    assert "matplotlib.pyplot" not in sys.modules
+
+
+

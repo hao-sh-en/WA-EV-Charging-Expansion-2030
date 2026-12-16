@@ -10,6 +10,7 @@ derived — never insets on the final 11" x 17" sheet:
   3. Map_Method_P3_DasymetricWalkshed (400 m L2 walksheds vs. DOR Code 13 apartments & ACS tracts)
 """
 
+import csv
 import os
 import time
 
@@ -17,8 +18,10 @@ import arcpy
 
 import config
 from src.analysis.p1_network_coverage import compute_new_stations_service_area
+from src.analysis.p2_congestion_relief import compute_q3_aadt
 from src.cartography.cim_helpers import (
     apply_v2_p1_station_marker_in_place,
+    ensure_graduated_point_renderer,
     ensure_layer_from_gdb,
     ensure_light_gray_basemap,
     ensure_map,
@@ -30,7 +33,13 @@ from src.cartography.cim_helpers import (
     reorder_operational_layers,
     set_polygon_symbol_colors,
 )
-from src.utils.project_bootstrap import open_and_zoom_map_view, safe_save_aprx
+from src.snapshots.p1_method_chart import render_p1_methodology_chart
+from src.snapshots.p2_q3_chart import (
+    partition_wsdot_aadt_rainbow,
+    render_p2_q3_cutoff_chart,
+)
+from src.snapshots.p3_method_chart import render_p3_methodology_chart
+from src.utils.project_bootstrap import close_layout_views, open_and_zoom_map_view, safe_save_aprx
 from src.utils.provenance import ProvenanceManifest
 
 
@@ -88,19 +97,29 @@ def _style_muted_highways(lyr):
 
 
 def _export_methodology_plate(aprx, m, plate_layout_name, title, subtitle, caption, base_filename,
-                              is_current_pro: bool = False):
+                              is_current_pro: bool = False, bottom_chart_png: str = None,
+                              bottom_chart_height: float = 2.08):
     """
     Create/refresh a clean 11" x 8.5" landscape plate layout and export 300 DPI PNG + PDF.
     Preserves Plate_MapFrame in-place when updating an existing layout (ArcGIS Pro 3.7 Pitfall #8 safe).
     """
+    # Close this layout tab if currently open in Pro GUI to avoid WPF/createPictureElement deadlocks
+    close_layout_views(aprx, plate_layout_name, is_current_pro=is_current_pro)
+    print(f"  [plate] Updating '{plate_layout_name}'...", flush=True)
+
     W, H = 11.0, 8.5
     existing = [l for l in aprx.listLayouts() if l.name == plate_layout_name]
     preserved_mf = None
+    preserved_chart = None
     if existing:
         lyt = existing[0]
         for el in list(lyt.listElements()):
-            if getattr(el, "name", "") == "Plate_MapFrame":
+            ename = getattr(el, "name", "")
+            if ename == "Plate_MapFrame":
                 preserved_mf = el
+                continue
+            if ename == "Plate_Chart" and bottom_chart_png and os.path.exists(bottom_chart_png):
+                preserved_chart = el
                 continue
             try:
                 lyt.deleteElement(el)
@@ -138,22 +157,72 @@ def _export_methodology_plate(aprx, m, plate_layout_name, title, subtitle, capti
     _add_txt("Plate_Title", 0.48, 7.92, 10.10, 0.28, title, 13.0, "Bold", config.C_INK)
     _add_txt("Plate_Sub", 0.48, 7.67, 10.10, 0.22, subtitle, 8.5, "Regular", config.C_MUTED)
 
+    # Geometry: full map frame, or map frame + bottom chart strip (e.g., Plate 2 Q3 bar chart)
+    if bottom_chart_png and os.path.exists(bottom_chart_png):
+        chart_y = 0.88
+        chart_h = float(bottom_chart_height)
+        mf_y = chart_y + chart_h + 0.08
+        mf_h = 7.54 - mf_y
+    else:
+        chart_y = None
+        chart_h = 0.0
+        mf_y = 0.92
+        mf_h = 6.58
+
+    xmin, ymin, xmax, ymax = config.WA_EXTENT_2927
+    dx, dy = (xmax - xmin) * 0.05, (ymax - ymin) * 0.05
+    ext = arcpy.Extent(xmin - dx, ymin - dy, xmax + dx, ymax + dy)
+    ext.spatialReference = m.spatialReference
+
     # Map frame (full WA statewide extent; preserved in-place on re-runs to prevent UI deadlock)
     if preserved_mf is not None:
         mf = preserved_mf
-        mf.map = m
+        if getattr(mf, "map", None) is None or getattr(mf.map, "name", None) != m.name:
+            mf.map = m
+        try:
+            if (
+                abs(float(mf.elementPositionY) - mf_y) > 0.02
+                or abs(float(mf.elementHeight) - mf_h) > 0.02
+            ):
+                mf.elementPositionX = 0.30
+                mf.elementPositionY = mf_y
+                mf.elementWidth = 10.40
+                mf.elementHeight = mf_h
+                mf.camera.setExtent(ext)
+        except Exception:
+            pass
     else:
-        mf = lyt.createMapFrame(rect_polygon(0.30, 0.92, 10.40, 6.58), m, "Plate_MapFrame")
-        xmin, ymin, xmax, ymax = config.WA_EXTENT_2927
-        dx, dy = (xmax - xmin) * 0.06, (ymax - ymin) * 0.06
-        ext = arcpy.Extent(xmin - dx, ymin - dy, xmax + dx, ymax + dy)
-        ext.spatialReference = m.spatialReference
+        mf = lyt.createMapFrame(rect_polygon(0.30, mf_y, 10.40, mf_h), m, "Plate_MapFrame")
         mf.camera.setExtent(ext)
         mf_cim = mf.getDefinition(config.CIM_VERSION)
         frame = getattr(mf_cim, "graphicFrame", None)
         if frame is not None and getattr(frame, "borderSymbol", None) is not None:
             frame.borderSymbol.symbol.symbolLayers = [make_solid_stroke(config.C_MAP_BORDER, 0.8)]
             mf.setDefinition(mf_cim)
+
+    if bottom_chart_png and os.path.exists(bottom_chart_png):
+        if preserved_chart is not None:
+            try:
+                preserved_chart.sourceImage = bottom_chart_png
+                preserved_chart.elementPositionX = 0.30
+                preserved_chart.elementPositionY = chart_y
+                preserved_chart.elementWidth = 10.40
+                preserved_chart.elementHeight = chart_h
+            except Exception:
+                try:
+                    lyt.deleteElement(preserved_chart)
+                except Exception:
+                    pass
+                preserved_chart = None
+        if preserved_chart is None:
+            aprx.createPictureElement(
+                lyt,
+                rect_polygon(0.30, chart_y, 10.40, chart_h),
+                bottom_chart_png,
+                name="Plate_Chart",
+                lock_aspect_ratio=True,
+            )
+        _add_rect("Plate_Chart_Border", 0.30, chart_y, 10.40, chart_h, None, config.C_BORDER, 0.65)
 
     # Bottom methodology legend / explanation strip
     _add_rect("Plate_Footer", 0.30, 0.28, 10.40, 0.54, config.C_CARD_BG, config.C_BORDER, 0.65)
@@ -162,8 +231,14 @@ def _export_methodology_plate(aprx, m, plate_layout_name, title, subtitle, capti
     config.FRAMES_EXPORT_DIR.mkdir(parents=True, exist_ok=True)
     png_path = str(config.FRAMES_EXPORT_DIR / f"{base_filename}.png")
     pdf_path = str(config.FRAMES_EXPORT_DIR / f"{base_filename}.pdf")
+    print(f"  [plate] Exporting 300 DPI PNG/PDF for '{plate_layout_name}'...", flush=True)
     lyt.exportToPNG(png_path, resolution=300)
-    lyt.exportToPDF(pdf_path, resolution=300, image_quality="BEST", embed_fonts=True)
+    try:
+        lyt.exportToPDF(pdf_path, resolution=300, image_quality="BEST", embed_fonts=True)
+    except OSError:
+        alt_pdf = str(config.FRAMES_EXPORT_DIR / f"{base_filename}_updated.pdf")
+        lyt.exportToPDF(alt_pdf, resolution=300, image_quality="BEST", embed_fonts=True)
+        pdf_path = alt_pdf
     return {"map": m.name, "layout": lyt.name, "png": png_path, "pdf": pdf_path}
 
 
@@ -248,6 +323,62 @@ def build_p1_methodology_map(
     ])
     open_and_zoom_map_view(m, is_current_pro=is_current_pro)
 
+    # Read live P1 coverage & siting stats from GDB for the Plate 1 detail chart
+    p1_stats = {
+        "total_sr_miles": 0.0,
+        "gaps_15mi_count": 0,
+        "gaps_15mi_miles": 0.0,
+        "gaps_30mi_count": 0,
+        "gaps_30mi_miles": 0.0,
+        "isus_gap_miles": 0.0,
+        "sr_gap_miles": 0.0,
+        "isus_sites": 0,
+        "sr_sites": 0,
+        "isus_ports": 0,
+        "sr_ports": 0,
+    }
+    sr_fc = os.path.join(str(gdb_path), config.FC_WSDOT_SR_ACTIVE)
+    if arcpy.Exists(sr_fc):
+        with arcpy.da.SearchCursor(sr_fc, ["SHAPE@LENGTH"]) as cur:
+            p1_stats["total_sr_miles"] = sum(float(r[0] or 0.0) / 5280.0 for r in cur)
+    g15_fc = os.path.join(str(gdb_path), config.FC_P1_GAPS_15MI)
+    if arcpy.Exists(g15_fc):
+        with arcpy.da.SearchCursor(g15_fc, ["Gap_Miles"]) as cur:
+            for (mi,) in cur:
+                p1_stats["gaps_15mi_count"] += 1
+                p1_stats["gaps_15mi_miles"] += float(mi or 0.0)
+    g30_fc = os.path.join(str(gdb_path), config.FC_P1_GAPS_30MI)
+    if arcpy.Exists(g30_fc):
+        with arcpy.da.SearchCursor(g30_fc, ["RT_TYPEA", "Gap_Miles"]) as cur:
+            for rt, mi in cur:
+                m_val = float(mi or 0.0)
+                p1_stats["gaps_30mi_count"] += 1
+                p1_stats["gaps_30mi_miles"] += m_val
+                if str(rt or "").upper() in ("IS", "US"):
+                    p1_stats["isus_gap_miles"] += m_val
+                else:
+                    p1_stats["sr_gap_miles"] += m_val
+    sites_fc = os.path.join(str(gdb_path), config.FC_P1_NEW_STATIONS)
+    if arcpy.Exists(sites_fc):
+        with arcpy.da.SearchCursor(sites_fc, ["New_Ports"]) as cur:
+            for (np_val,) in cur:
+                p_cnt = int(np_val or 2)
+                if p_cnt >= 4:
+                    p1_stats["isus_sites"] += 1
+                    p1_stats["isus_ports"] += p_cnt
+                else:
+                    p1_stats["sr_sites"] += 1
+                    p1_stats["sr_ports"] += p_cnt
+
+    config.FRAMES_EXPORT_DIR.mkdir(parents=True, exist_ok=True)
+    p1_chart_out = render_p1_methodology_chart(
+        stats=p1_stats,
+        data_year=manifest.requested_data_year,
+        standalone_png=str(config.FRAMES_EXPORT_DIR / "Chart_P1_Network_Coverage_Siting.png"),
+        standalone_pdf=str(config.FRAMES_EXPORT_DIR / "Chart_P1_Network_Coverage_Siting.pdf"),
+        panel_png=str(config.FRAMES_EXPORT_DIR / "Chart_P1_Network_Coverage_Siting_panel.png"),
+    )
+
     res = _export_methodology_plate(
         aprx, m,
         "Plate_Method_P1_NetworkRange",
@@ -258,7 +389,10 @@ def build_p1_methodology_map(
         "(Jade-Moss Diamonds = 4-port IS/US; Moss Crosses = 2-port SR).",
         "Method_Plate_P1_NetworkRange",
         is_current_pro=is_current_pro,
+        bottom_chart_png=p1_chart_out.get("panel_png"),
+        bottom_chart_height=2.08,
     )
+    res.update(p1_chart_out)
     safe_save_aprx(aprx, is_current_pro=is_current_pro)
     return res
 
@@ -266,6 +400,7 @@ def build_p1_methodology_map(
 def refresh_p1_method_map(
     recompute_new_sa: bool = True,
     rebuild_p1: bool = False,
+    open_plate: bool = True,
     aprx_path: str = None,
 ):
     """
@@ -279,7 +414,7 @@ def refresh_p1_method_map(
     """
     from src.analysis.p1_network_coverage import run_p1_network_coverage
     from src.ingest.osm_pnw_roads import ingest_pnw_roads
-    from src.utils.project_bootstrap import open_or_bootstrap_project
+    from src.utils.project_bootstrap import open_layout_view, open_or_bootstrap_project
 
     aprx, gdb_path, is_current = open_or_bootstrap_project(aprx_path)
     manifest = ProvenanceManifest.load_json() or ProvenanceManifest(requested_data_year=config.DEFAULT_DATA_YEAR)
@@ -291,12 +426,47 @@ def refresh_p1_method_map(
     res = build_p1_methodology_map(
         aprx, gdb_path, manifest, is_current_pro=is_current, recompute_new_sa=recompute_new_sa
     )
-    print(f"[ok] Updated '{res['map']}' and exported plate: {res['png']}")
+    if open_plate and is_current:
+        lyts = [l for l in aprx.listLayouts() if l.name == res["layout"]]
+        if lyts:
+            open_layout_view(lyts[0], is_current_pro=is_current)
+    print(f"[ok] Updated '{res['map']}', plate: {res['png']}, chart: {res.get('chart_png')}")
     return None
 
 
-def build_p2_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest, q3_aadt: int, is_current_pro: bool = False) -> dict:
-    """Map_Method_P2_CongestionAADT: 1-mi clusters matched to closest WSDOT mainline AADT sensors."""
+def build_p2_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest, q3_aadt: int = None, is_current_pro: bool = False) -> dict:
+    """
+    Map_Method_P2_CongestionAADT:
+      - 1-mi clusters matched to closest WSDOT mainline AADT sensors
+      - AADT_Mainline_BelowQ3 & AADT_Mainline_Q3Plus preserve WSDOT's original
+        rainbow graduated color/size spectrum (#0000FF -> #D90000) split cleanly at Q3
+      - Generates standalone + plate-embedded Q3 cutoff bar graph showing how Q3 was selected
+    """
+    # Read live mainline AADT distribution from GDB for dynamic Q3 & bar chart
+    aadt_main_fc = os.path.join(str(gdb_path), config.FC_WSDOT_AADT_MAINLINE)
+    aadt_vals = []
+    if arcpy.Exists(aadt_main_fc):
+        with arcpy.da.SearchCursor(aadt_main_fc, ["AADT"]) as cur:
+            for (val,) in cur:
+                if val is not None and val > 0:
+                    aadt_vals.append(int(val))
+    if q3_aadt is None:
+        q3_aadt = compute_q3_aadt(aadt_vals) if aadt_vals else 29000
+    q3_aadt = int(q3_aadt)
+
+    # Read cluster eligibility counts (optional annotation on Q3 bar graph)
+    elig_cnt, total_cnt = None, None
+    clusters_fc = os.path.join(str(gdb_path), config.FC_P2_CLUSTERS_AADT)
+    if arcpy.Exists(clusters_fc):
+        total_cnt, elig_cnt = 0, 0
+        with arcpy.da.SearchCursor(clusters_fc, ["P2_Eligible"]) as cur:
+            for (el,) in cur:
+                total_cnt += 1
+                if int(el or 0) == 1:
+                    elig_cnt += 1
+
+    below_specs, q3plus_specs = partition_wsdot_aadt_rainbow(q3_aadt)
+
     m = ensure_map(aprx, config.MAP_METHOD_P2)
     ensure_light_gray_basemap(m, transparency=45)
 
@@ -306,14 +476,16 @@ def build_p2_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest, 
     lyr_hwy = ensure_layer_from_gdb(m, gdb_path, config.FC_WSDOT_SR_ACTIVE)
     _style_muted_highways(lyr_hwy)
 
-    # Split WSDOT mainline AADT visually into below-Q3 (muted gray) vs >=Q3 (vivid crimson)
+    # WSDOT original rainbow graduated symbols split cleanly at Q3:
+    #   Below Q3: cool rainbow (deep blue -> azure -> cyan -> green -> yellow-green)
+    #   Q3+:      warm rainbow (bright yellow -> amber-orange -> red-orange -> deep red)
     lyr_aadt_lo = ensure_layer_from_gdb(m, gdb_path, config.FC_WSDOT_AADT_MAINLINE, layer_name="AADT_Mainline_BelowQ3")
-    lyr_aadt_lo.definitionQuery = f"AADT < {int(q3_aadt)}"
-    _style_simple_point(lyr_aadt_lo, "circle", 2.6, "#94A3B8", "#FFFFFF", outline_w=0.25, fill_alpha=70)
+    lyr_aadt_lo.definitionQuery = f"AADT < {q3_aadt}"
+    ensure_graduated_point_renderer(lyr_aadt_lo, "AADT", below_specs)
 
     lyr_aadt_hi = ensure_layer_from_gdb(m, gdb_path, config.FC_WSDOT_AADT_MAINLINE, layer_name="AADT_Mainline_Q3Plus")
-    lyr_aadt_hi.definitionQuery = f"AADT >= {int(q3_aadt)}"
-    _style_simple_point(lyr_aadt_hi, "circle", 4.2, "#DC2626", "#7F1D1D", outline_w=0.35, fill_alpha=85)
+    lyr_aadt_hi.definitionQuery = f"AADT >= {q3_aadt}"
+    ensure_graduated_point_renderer(lyr_aadt_hi, "AADT", q3plus_specs)
 
     lyr_cpoly = ensure_layer_from_gdb(m, gdb_path, config.FC_P2_CLUSTERS_POLY)
     _style_simple_polygon(lyr_cpoly, "#F97316", 20, "#C2410C", 0.65)
@@ -333,19 +505,28 @@ def build_p2_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest, 
 
     lyr_inelig = ensure_layer_from_gdb(m, gdb_path, config.FC_P2_CLUSTERS_AADT, layer_name="P2_Clusters_Ineligible")
     lyr_inelig.definitionQuery = "P2_Eligible = 0"
-    _style_simple_point(lyr_inelig, "circle", 4.2, "#64748B", "#FFFFFF", outline_w=0.50, fill_alpha=85)
+    _style_simple_point(lyr_inelig, "circle", 3.8, "#E2E8F0", "#475569", outline_w=0.65, fill_alpha=85)
 
+    # Shaded grey-to-black ramp (with crisp white halo outline) on Map_Method_P2_CongestionAADT
+    # so upgrade markers stand out clearly against the warm rainbow Q3+ AADT sensors underneath.
+    # (Map_Executive_2030 keeps the locked Vermilion-to-Gold ramp since AADT sensors are not shown there.)
+    p2_method_gray_specs = {
+        "4": ("+4 ports (4→8)", "#6B7280", 6.5, "square"),
+        "5": ("+5 ports (3→8)", "#4B5563", 7.9, "pentagon"),
+        "6": ("+6 ports (2→8)", "#27272A", 7.8, "hexagon"),
+        "7": ("+7 ports (1→8)", "#09090B", 10.0, "star7"),
+    }
     lyr_elig = ensure_layer_from_gdb(m, gdb_path, config.FC_P2_UPGRADES_Q3)
     ensure_unique_value_renderer(lyr_elig, "Upgrade_Ports")
-    spec_by_val = {str(up): (hx, sz, sh) for up, _lbl, hx, sz, sh in config.P2_SPECS}
     cim_e = lyr_elig.getDefinition(config.CIM_VERSION)
     cim_e.blendingMode = "Alpha"
     for grp in (cim_e.renderer.groups or []):
         for uvc in (grp.classes or []):
             val = str(uvc.values[0].fieldValues[0]).strip() if uvc.values else ""
-            if val in spec_by_val:
-                hx, sz, sh = spec_by_val[val]
-                mutate_point_marker_in_place(uvc.symbol.symbol, sh, sz, hx, config.P2_OUTLINE_HEX, config.P2_OUTLINE_WIDTH)
+            if val in p2_method_gray_specs:
+                lbl, hx, sz, sh = p2_method_gray_specs[val]
+                uvc.label = lbl
+                mutate_point_marker_in_place(uvc.symbol.symbol, sh, sz, hx, "#FFFFFF", 0.95)
     lyr_elig.setDefinition(cim_e)
 
     reorder_operational_layers(m, [
@@ -360,28 +541,79 @@ def build_p2_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest, 
     ])
     open_and_zoom_map_view(m, is_current_pro=is_current_pro)
 
+    # Render standalone Q3 cutoff bar graph (PNG + PDF) + compact embedded panel for Plate 2
+    config.FRAMES_EXPORT_DIR.mkdir(parents=True, exist_ok=True)
+    chart_out = {}
+    if aadt_vals:
+        chart_out = render_p2_q3_cutoff_chart(
+            aadt_values=aadt_vals,
+            q3_aadt=q3_aadt,
+            data_year=manifest.requested_data_year,
+            standalone_png=str(config.FRAMES_EXPORT_DIR / "Chart_P2_AADT_Q3_Cutoff.png"),
+            standalone_pdf=str(config.FRAMES_EXPORT_DIR / "Chart_P2_AADT_Q3_Cutoff.pdf"),
+            panel_png=str(config.FRAMES_EXPORT_DIR / "Chart_P2_AADT_Q3_Cutoff_panel.png"),
+            eligible_clusters=elig_cnt,
+            total_clusters=total_cnt,
+        )
+
     res = _export_methodology_plate(
         aprx, m,
         "Plate_Method_P2_CongestionAADT",
         f"Methodology Plate 2: Priority 2 Highway Cluster & Mainline AADT Sensor Matching ({manifest.requested_data_year})",
         f"1-mi dissolved DCFC clusters joined to WSDOT mainline AADT sensors (1.5-mi max AADT + closest-sensor fallback; Statewide Q3 = {q3_aadt:,})",
-        "Key: Red dots = mainline AADT sensors >= Q3 threshold (gray dots < Q3) | Orange halos = 1-mi DCFC cluster footprints | "
-        "Blue lines = direct <=1.5-mi sensor links (purple dashed = closest-sensor fallback) | "
-        "Vermilion-to-Gold shapes = eligible small (<=4 port) high-AADT bottlenecks upgraded to 8 ports; slate dots = ineligible clusters.",
+        "Key: Graduated rainbow dots = WSDOT mainline AADT sensors (cool blue–yellow-green < Q3; warm yellow–red ≥ Q3, sized by volume) | "
+        "Orange halos = 1-mi DCFC clusters | Blue/purple lines = ≤1.5-mi / fallback sensor links | "
+        "Shaded grey-to-black shapes (white outline) = eligible small (≤4 port) high-AADT upgrades to 8 ports (+4 grey → +7 black); light slate dots = ineligible clusters.",
         "Method_Plate_P2_CongestionAADT",
         is_current_pro=is_current_pro,
+        bottom_chart_png=chart_out.get("panel_png"),
+        bottom_chart_height=2.08,
     )
+    res.update(chart_out)
     safe_save_aprx(aprx, is_current_pro=is_current_pro)
     return res
 
 
+def refresh_p2_method_map(
+    rebuild_p2: bool = False,
+    open_plate: bool = True,
+    aprx_path: str = None,
+):
+    """
+    Quick single-map refresh for Map_Method_P2_CongestionAADT + Q3 cutoff bar graph
+    (designed for ArcGIS Pro's Python Window without running the full pipeline).
+    """
+    from src.analysis.p2_congestion_relief import run_p2_congestion_relief
+    from src.utils.project_bootstrap import open_layout_view, open_or_bootstrap_project
+
+    aprx, gdb_path, is_current = open_or_bootstrap_project(aprx_path)
+    manifest = ProvenanceManifest.load_json() or ProvenanceManifest(requested_data_year=config.DEFAULT_DATA_YEAR)
+    q3_aadt = None
+    if rebuild_p2:
+        p2_res = run_p2_congestion_relief(gdb_path)
+        q3_aadt = p2_res.get("q3_aadt_threshold")
+
+    res = build_p2_methodology_map(aprx, gdb_path, manifest, q3_aadt=q3_aadt, is_current_pro=is_current)
+    if open_plate and is_current:
+        lyts = [l for l in aprx.listLayouts() if l.name == res["layout"]]
+        if lyts:
+            open_layout_view(lyts[0], is_current_pro=is_current)
+    print(f"[ok] Updated '{res['map']}', plate: {res['png']}, Q3 chart: {res.get('chart_png')}")
+    return None
+
+
 def build_p3_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest, is_current_pro: bool = False) -> dict:
-    """Map_Method_P3_DasymetricWalkshed: 400 m public L2 walksheds vs. Code 13 apartments & ACS tracts."""
+    """
+    Map_Method_P3_DasymetricWalkshed:
+      - 400 m public L2 walkshed buffers in blue (#3B82F6 / #1D4ED8), consistent with
+        Map_Method_P1_NetworkRange where blue represents existing charging coverage
+      - WaTech DOR Code 13 apartment footprints in rose-red vs. light neutral ACS tracts
+    """
     m = ensure_map(aprx, config.MAP_METHOD_P3)
     ensure_light_gray_basemap(m, transparency=45)
 
     lyr_tracts = ensure_layer_from_gdb(m, gdb_path, config.FC_P3_ACS_TRACTS)
-    _style_simple_polygon(lyr_tracts, "#DBEAFE", 28, "#64748B", 0.35)
+    _style_simple_polygon(lyr_tracts, "#F1F5F9", 30, "#94A3B8", 0.35)
 
     lyr_cty = ensure_layer_from_gdb(m, gdb_path, config.FC_WA_COUNTIES)
     _style_simple_polygon(lyr_cty, None, 0, "#334155", 0.75)
@@ -390,11 +622,12 @@ def build_p3_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest, 
     lyr_apt.definitionQuery = f"LANDUSE_CD = {config.P3_APT_LANDUSE_CODE}"
     _style_simple_polygon(lyr_apt, "#E11D48", 75, "#9F1239", 0.35)
 
+    # Existing public L2 400 m walkshed buffers -> Cool Blue (consistent with P1 existing coverage)
     lyr_walk = ensure_layer_from_gdb(m, gdb_path, config.FC_P3_L2_BUF400M)
-    _style_simple_polygon(lyr_walk, "#14B8A6", 35, "#0F766E", 0.50)
+    _style_simple_polygon(lyr_walk, "#3B82F6", 32, "#1D4ED8", 0.65)
 
     lyr_l2 = ensure_layer_from_gdb(m, gdb_path, config.FC_L2_PUBLIC_WA)
-    _style_simple_point(lyr_l2, "circle", 2.8, "#0F766E", "#FFFFFF", outline_w=0.30, fill_alpha=90)
+    _style_simple_point(lyr_l2, "circle", 2.8, "#1E3A8A", "#FFFFFF", outline_w=0.35, fill_alpha=92)
 
     reorder_operational_layers(m, [
         config.FC_L2_PUBLIC_WA,
@@ -405,19 +638,86 @@ def build_p3_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest, 
     ])
     open_and_zoom_map_view(m, is_current_pro=is_current_pro)
 
+    # Read live P3 county dasymetric & Hamilton allocation metrics from GDB
+    p3_county_rows = []
+    p3_fc = os.path.join(str(gdb_path), config.FC_P3_COUNTIES_L2)
+    if arcpy.Exists(p3_fc):
+        with arcpy.da.SearchCursor(
+            p3_fc,
+            ["County", "MF5_Renter_Tot", "MF5_Renter_Srv", "MF5_Renter_Uns", "Pct_Uns_MF5R", "P3_New_L2_Ports"],
+        ) as cur:
+            for cty, tot, srv, uns, pct_u, ports in cur:
+                p3_county_rows.append({
+                    "County": cty or "",
+                    "MF5_Renter_Tot": int(tot or 0),
+                    "MF5_Renter_Srv": int(srv or 0),
+                    "MF5_Renter_Uns": int(uns or 0),
+                    "Pct_Uns_MF5R": float(pct_u or 0.0),
+                    "P3_New_L2_Ports": int(ports or 0),
+                })
+
+    # Compute exact tract-area fallback % from P3_Method_Comparison_39Counties.csv if present
+    fallback_pct = 0.77
+    comp_csv = config.EXPORTS_DIR / "P3_Method_Comparison_39Counties.csv"
+    if comp_csv.exists():
+        try:
+            with open(comp_csv, "r", encoding="utf-8") as fh:
+                fb_sum = 0
+                tot_sum = 0
+                for row in csv.DictReader(fh):
+                    fb_sum += int(float(row.get("A3_FB_Renters") or 0))
+                    tot_sum += int(float(row.get("A3_MF5R_Tot") or 0))
+                if tot_sum > 0:
+                    fallback_pct = round(fb_sum / float(tot_sum) * 100.0, 2)
+        except Exception:
+            pass
+
+    config.FRAMES_EXPORT_DIR.mkdir(parents=True, exist_ok=True)
+    p3_chart_out = {}
+    if p3_county_rows:
+        p3_chart_out = render_p3_methodology_chart(
+            county_rows=p3_county_rows,
+            fallback_pct=fallback_pct,
+            data_year=manifest.requested_data_year,
+            standalone_png=str(config.FRAMES_EXPORT_DIR / "Chart_P3_Dasymetric_Allocation.png"),
+            standalone_pdf=str(config.FRAMES_EXPORT_DIR / "Chart_P3_Dasymetric_Allocation.pdf"),
+            panel_png=str(config.FRAMES_EXPORT_DIR / "Chart_P3_Dasymetric_Allocation_panel.png"),
+        )
+
     res = _export_methodology_plate(
         aprx, m,
         "Plate_Method_P3_DasymetricWalkshed",
         f"Methodology Plate 3: Priority 3 Binary Dasymetric Walkshed Anchoring ({manifest.requested_data_year})",
-        "400 m (~5-min walk) dissolved public Level 2 walksheds intersected with WaTech DOR Code 13 apartment footprints & ACS B25032 tracts",
-        "Key: Pale blue polygons = ACS B25032 5+ unit renter Census tracts | Rose-red footprints = WaTech DOR Code 13 apartment parcels "
-        "(excludes Code 14 condos per RCW 64.90.513 & Code 16 hotels) | Teal circles/halos = unrestricted public L2 stations & 400 m walksheds. "
-        "Renters inside each tract are anchored proportionally to Code 13 apartment area inside vs. outside the 400 m walkshed.",
+        "400 m (~5-min walk) dissolved existing public Level 2 walksheds (blue) intersected with WaTech DOR Code 13 apartments & ACS B25032 tracts",
+        "Key: Light neutral polygons = ACS B25032 5+ unit renter Census tracts | Rose-red footprints = WaTech DOR Code 13 apartment parcels "
+        "(excludes Code 14 condos per RCW 64.90.513 & Code 16 hotels) | Blue circles & halos = existing unrestricted public L2 stations & 400 m walksheds "
+        "(blue = existing coverage, consistent with Plate 1). Renters are anchored proportionally to Code 13 apartment area inside vs. outside the walkshed.",
         "Method_Plate_P3_DasymetricWalkshed",
         is_current_pro=is_current_pro,
+        bottom_chart_png=p3_chart_out.get("panel_png"),
+        bottom_chart_height=2.08,
     )
+    res.update(p3_chart_out)
     safe_save_aprx(aprx, is_current_pro=is_current_pro)
     return res
+
+
+def refresh_p3_method_map(open_plate: bool = True, aprx_path: str = None):
+    """
+    Quick single-map refresh for Map_Method_P3_DasymetricWalkshed
+    (designed for ArcGIS Pro's Python Window without running the full pipeline).
+    """
+    from src.utils.project_bootstrap import open_layout_view, open_or_bootstrap_project
+
+    aprx, gdb_path, is_current = open_or_bootstrap_project(aprx_path)
+    manifest = ProvenanceManifest.load_json() or ProvenanceManifest(requested_data_year=config.DEFAULT_DATA_YEAR)
+    res = build_p3_methodology_map(aprx, gdb_path, manifest, is_current_pro=is_current)
+    if open_plate and is_current:
+        lyts = [l for l in aprx.listLayouts() if l.name == res["layout"]]
+        if lyts:
+            open_layout_view(lyts[0], is_current_pro=is_current)
+    print(f"[ok] Updated '{res['map']}', plate: {res['png']}, chart: {res.get('chart_png')}")
+    return None
 
 
 def build_all_intermediate_frames(aprx, gdb_path: str, manifest: ProvenanceManifest = None, q3_aadt: int = 29000, is_current_pro: bool = False) -> dict:

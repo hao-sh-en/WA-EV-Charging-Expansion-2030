@@ -27,11 +27,11 @@ from src.cartography.symbology_and_legend import (
     read_live_allocation_stats,
     render_legend_png_headless,
 )
-from src.utils.project_bootstrap import open_layout_view, safe_save_aprx
+from src.utils.project_bootstrap import close_layout_views, open_layout_view, safe_save_aprx
 from src.utils.provenance import ProvenanceManifest
 
 
-PRESERVED_MAP_ELEMENTS = {"Z2_Main_Map_Frame", "Z2_North_Arrow", "Z2_Scale_Bar"}
+PRESERVED_MAP_ELEMENTS = {"Z2_Main_Map_Frame"}
 
 
 def _style_rect(el, fill_hex=None, outline_hex=None, outline_width=0.75, fill_alpha=100):
@@ -107,7 +107,7 @@ def build_executive_layout_11x17(
     if is_current_pro and rebuild_map_frame:
         print("  [guard] Ignoring rebuild_map_frame=True inside live ArcGIS Pro session (Pitfall #8 safety).")
         rebuild_map_frame = False
-    print(f"\n[layout] Building 11\" x 17\" Executive Layout '{config.LAYOUT_EXECUTIVE}'...")
+    print(f"\n[layout] Building 11\" x 17\" Executive Layout '{config.LAYOUT_EXECUTIVE}'...", flush=True)
 
     maps = [m for m in aprx.listMaps() if m.name == config.MAP_EXECUTIVE]
     if not maps:
@@ -117,6 +117,7 @@ def build_executive_layout_11x17(
     if manifest is None:
         manifest = ProvenanceManifest.load_json() or ProvenanceManifest(requested_data_year=config.DEFAULT_DATA_YEAR)
 
+    print("  [layout 1/5] Reading live allocation statistics from GDB...", flush=True)
     stats = read_live_allocation_stats(gdb_path, manifest=manifest, q3_aadt=q3_aadt)
     p1_ports = stats["p1_isus_ports"] + stats["p1_sr_ports"]
     p1_sites = stats["p1_isus_sites"] + stats["p1_sr_sites"]
@@ -132,14 +133,17 @@ def build_executive_layout_11x17(
     aadt_rec = manifest.sources.get("wsdot_aadt")
     aadt_yr = aadt_rec.actual_year if aadt_rec else manifest.requested_data_year
 
-    # Ensure legend PNG is fresh
+    # Always refresh legend PNG from live GDB stats (headless Matplotlib, ~0.5s)
     legend_png = str(config.LEGEND_PNG_PATH)
-    if not os.path.isfile(legend_png):
-        render_legend_png_headless(legend_png, stats)
+    render_legend_png_headless(legend_png, stats)
 
-    # Idempotent layout preparation (Pitfall #8: keep MapFrame by default)
+    # Close this layout tab if currently open in Pro GUI before mutating elements (prevents UI deadlock)
+    close_layout_views(aprx, config.LAYOUT_EXECUTIVE, is_current_pro=is_current_pro)
+
+    # Idempotent layout preparation (Pitfall #8: keep MapFrame & Legend picture in-place by default)
     existing = [l for l in aprx.listLayouts() if l.name == config.LAYOUT_EXECUTIVE]
     preserved = set()
+    preserved_leg = None
     if existing:
         lyt = existing[0]
         if abs(float(lyt.pageWidth) - config.PAGE_W) > 1e-3 or abs(float(lyt.pageHeight) - config.PAGE_H) > 1e-3:
@@ -148,6 +152,9 @@ def build_executive_layout_11x17(
             ename = getattr(el, "name", "")
             if (not rebuild_map_frame) and (ename in PRESERVED_MAP_ELEMENTS):
                 preserved.add(ename)
+                continue
+            if ename == "Z4_Integrated_Budget_Legend":
+                preserved_leg = el
                 continue
             try:
                 lyt.deleteElement(el)
@@ -173,10 +180,13 @@ def build_executive_layout_11x17(
     )
 
     # Zone 2: Main Statewide Map Frame (NO inset map)
+    print("  [layout 2/5] Configuring map frame & cards...", flush=True)
     mx, my, mw, mh = config.Z_MAP
     if "Z2_Main_Map_Frame" in preserved:
         mf = [e for e in lyt.listElements("MAPFRAME_ELEMENT") if e.name == "Z2_Main_Map_Frame"][0]
-        mf.map = target_map
+        # Pitfall #8: never re-bind mf.map when already pointed at target_map (can deadlock an open Layout tab)
+        if getattr(mf, "map", None) is None or getattr(mf.map, "name", None) != target_map.name:
+            mf.map = target_map
     else:
         mf = lyt.createMapFrame(rect_polygon(mx, my, mw, mh), target_map, "Z2_Main_Map_Frame")
         xmin, ymin, xmax, ymax = config.WA_EXTENT_2927
@@ -191,32 +201,6 @@ def build_executive_layout_11x17(
         if frame is not None and getattr(frame, "borderSymbol", None) is not None:
             frame.borderSymbol.symbol.symbolLayers = [make_solid_stroke(config.C_MAP_BORDER, 0.85)]
             mf.setDefinition(mf_cim)
-
-        if "Z2_North_Arrow" not in preserved:
-            try:
-                na_items = aprx.listStyleItems("ArcGIS 2D", "NORTH_ARROW", "ArcGIS North 1") or aprx.listStyleItems("ArcGIS 2D", "NORTH_ARROW")
-                if na_items:
-                    na = lyt.createMapSurroundElement(arcpy.Point(mx + 0.35, my + 0.62), "NORTH_ARROW", mf, na_items[0], "Z2_North_Arrow")
-                    na.elementHeight = 0.42
-            except Exception as exc:
-                print(f"  [note] North Arrow skipped: {exc}")
-
-        if "Z2_Scale_Bar" not in preserved:
-            try:
-                sb_items = aprx.listStyleItems("ArcGIS 2D", "SCALE_BAR", "Alternating Scale Bar 1") or aprx.listStyleItems("ArcGIS 2D", "SCALE_BAR")
-                if sb_items:
-                    sb = lyt.createMapSurroundElement(arcpy.Point(mx + 0.72, my + 0.36), "SCALE_BAR", mf, sb_items[0], "Z2_Scale_Bar")
-                    sb.elementWidth = 2.25
-                    try:
-                        sb_cim = sb.getDefinition(config.CIM_VERSION)
-                        sb_cim.divisions = 2
-                        sb_cim.subdivisions = 2
-                        sb_cim.division = 25.0
-                        sb.setDefinition(sb_cim)
-                    except Exception:
-                        pass
-            except Exception as exc:
-                print(f"  [note] Scale Bar skipped: {exc}")
 
     # Zone 3: Operational Definition of "Underserved" + Dynamic Provenance Credits
     bx, by, bw, bh = config.Z_BL
@@ -267,9 +251,20 @@ def build_executive_layout_11x17(
         size_pt=8.0, font_style="Regular", text_hex=config.C_MUTED,
     )
 
-    # Zone 4: Integrated Budget Stack & Map Legend Picture
+    # Zone 4: Integrated Budget Stack & Map Legend Picture (reuse in-place if present)
     lx, ly, lw, lh = config.Z_LEG
-    pic = aprx.createPictureElement(lyt, rect_polygon(lx, ly, lw, lh), legend_png, name="Z4_Integrated_Budget_Legend", lock_aspect_ratio=True)
+    pic = preserved_leg
+    if pic is not None:
+        try:
+            pic.sourceImage = legend_png
+        except Exception:
+            try:
+                lyt.deleteElement(pic)
+            except Exception:
+                pass
+            pic = None
+    if pic is None:
+        pic = aprx.createPictureElement(lyt, rect_polygon(lx, ly, lw, lh), legend_png, name="Z4_Integrated_Budget_Legend", lock_aspect_ratio=True)
     try:
         pic.setAnchor("BOTTOM_LEFT_CORNER")
         pic.elementPositionX = lx
@@ -307,14 +302,38 @@ def build_executive_layout_11x17(
         caveats_body, size_pt=8.0, font_style="Regular", text_hex=config.C_BODY, line_spacing=0.8,
     )
 
+    print("  [layout 3/5] Saving project & exporting 300 DPI PDF...", flush=True)
     safe_save_aprx(aprx, is_current_pro=is_current_pro)
-    open_layout_view(lyt, is_current_pro=is_current_pro)
 
+    # Export PDF BEFORE opening/activating the Layout view in Pro UI so exportToPDF
+    # does not contend with the live UI redraw thread on the same Layout tab.
     pdf_out = None
     if export_pdf:
         config.EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
         pdf_out = str(config.EXECUTIVE_PDF_PATH)
-        lyt.exportToPDF(pdf_out, resolution=300, image_quality="BEST", embed_fonts=True)
-        print(f"  [ok] Exported 300 DPI executive PDF: {pdf_out} ({time.perf_counter()-t0:.1f}s)")
+        try:
+            lyt.exportToPDF(pdf_out, resolution=300, image_quality="BEST", embed_fonts=True)
+        except OSError:
+            alt_pdf = str(config.EXPORTS_DIR / f"{config.EXECUTIVE_PDF_PATH.stem}_updated.pdf")
+            print(f"  [note] '{os.path.basename(pdf_out)}' is open/locked in a PDF viewer; exporting to '{os.path.basename(alt_pdf)}'...", flush=True)
+            lyt.exportToPDF(alt_pdf, resolution=300, image_quality="BEST", embed_fonts=True)
+            pdf_out = alt_pdf
+        print(f"  [layout 4/5] Exported 300 DPI executive PDF: {pdf_out} ({time.perf_counter()-t0:.1f}s)", flush=True)
+
+    print("  [layout 5/5] Opening layout tab in ArcGIS Pro...", flush=True)
+    open_layout_view(lyt, is_current_pro=is_current_pro)
 
     return {"layout_name": lyt.name, "pdf_path": pdf_out, "stats": stats}
+
+
+def refresh_executive_layout(export_pdf: bool = True, aprx_path: str = None):
+    """Quick single-step refresh for WA_EV_Expansion_2030_11x17 inside ArcGIS Pro's Python Window."""
+    from src.utils.project_bootstrap import open_or_bootstrap_project
+
+    aprx, gdb_path, is_current = open_or_bootstrap_project(aprx_path)
+    manifest = ProvenanceManifest.load_json() or ProvenanceManifest(requested_data_year=config.DEFAULT_DATA_YEAR)
+    res = build_executive_layout_11x17(
+        aprx, gdb_path, manifest=manifest, rebuild_map_frame=False, export_pdf=export_pdf, is_current_pro=is_current
+    )
+    print(f"[ok] Updated layout '{res['layout_name']}' -> {res['pdf_path']}")
+    return None

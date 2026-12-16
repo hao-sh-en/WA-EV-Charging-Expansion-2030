@@ -340,16 +340,18 @@ def read_live_allocation_stats(gdb_path: str, manifest: ProvenanceManifest = Non
         ) as cur:
             for cty, pts, pct, r_tot, r_srv, r_uns in cur:
                 p_v = int(pts or 0)
+                s_v = int(r_srv or 0)
                 u_v = int(r_uns or 0)
-                p3_all.append((str(cty), p_v, float(pct or 0.0), u_v))
+                p3_all.append((str(cty), p_v, float(pct or 0.0), u_v, s_v))
                 tot_renters += int(r_tot or 0)
-                srv_renters += int(r_srv or 0)
+                srv_renters += s_v
                 uns_renters += u_v
                 if p_v == 0:
                     zero_uns_renters += u_v
 
     p3_all.sort(key=lambda r: (r[1], r[3]), reverse=True)
-    top_n = [(r[0], r[1], r[2]) for r in p3_all[:6]]
+    # Each entry: (County, P3_New_L2_Ports, Pct_Uns_MF5R, MF5_Renter_Srv, MF5_Renter_Uns)
+    top_n = [(r[0], r[1], r[2], r[4], r[3]) for r in p3_all[:6]]
     rest = p3_all[6:]
     other_funded = [r for r in rest if r[1] > 0]
     zero_ctys = [r for r in p3_all if r[1] == 0]
@@ -458,10 +460,25 @@ def render_legend_png_headless(out_png: str, data: dict, fig_w=5.30, fig_h=6.75,
     max_bar_val = max(
         [data["p1_isus_ports"], data["p1_sr_ports"]]
         + [r[1] for r in data["p2_rows"]]
-        + [r[1] for r in data["p3_top"]]
         + [1]
     )
     axis_max, axis_ticks = _compute_axis_scale(max_bar_val)
+
+    # P3 stacked county bars use 5+ unit renter households (Served + Unserved) in thousands
+    p3_top_norm = []
+    for item in data["p3_top"]:
+        if len(item) >= 5:
+            cty, pts, pct_u, r_srv, r_uns = item[:5]
+        else:
+            # Backward-compatible fallback if only (cty, pts, pct_u) provided
+            cty, pts, pct_u = item[:3]
+            r_uns = int(pts) * 1000
+            r_srv = int(round(r_uns * (100.0 - pct_u) / max(1.0, pct_u)))
+        p3_top_norm.append((cty, int(pts), float(pct_u), int(r_srv), int(r_uns)))
+
+    max_renter_k = max([(s + u) / 1000.0 for _, _, _, s, u in p3_top_norm] + [100.0])
+    p3_axis_max = float(math.ceil(max_renter_k / 100.0) * 100.0)
+    p3_axis_ticks = tuple(int(v) for v in np.arange(0, p3_axis_max + 1, 100))
 
     prev_family = rcParams.get("font.family")
     prev_sans = rcParams.get("font.sans-serif")
@@ -508,14 +525,14 @@ def render_legend_png_headless(out_png: str, data: dict, fig_w=5.30, fig_h=6.75,
         gap_v = 0.075
         usable_h = 4.90 - 2 * gap_v
         raw_shares = [p1_tot / grand_tot, p2_tot / grand_tot, p3_tot / grand_tot]
-        min_h = [1.10, 1.24, 1.92]
+        min_h = [1.06, 1.34, 2.08]
         heights = [usable_h * s for s in raw_shares]
         if any(h < mh for h, mh in zip(heights, min_h)):
             rem = usable_h - sum(min_h)
             heights = [mh + max(0.0, rem) * s for mh, s in zip(min_h, raw_shares)]
         h_p1, h_p2, h_p3 = heights
 
-        y_p3_bot = 1.00
+        y_p3_bot = 0.88
         y_p3_top = y_p3_bot + h_p3
         y_p2_bot = y_p3_top + gap_v
         y_p2_top = y_p2_bot + h_p2
@@ -556,7 +573,7 @@ def render_legend_png_headless(out_png: str, data: dict, fig_w=5.30, fig_h=6.75,
         draw_tier_pair(y_p3_bot, y_p3_top, config.C_P3, "MULTIFAMILY\nL2 ACCESS", p3_tot, p3_pct)
 
         ax.text(
-            stack_x0, 0.76,
+            stack_x0, 0.70,
             f"DCFC: {dcfc_tot:,} ({dcfc_pct:.1f}%)\nL2: {p3_tot:,} ({l2_pct:.1f}%)",
             ha="left", va="center", fontsize=config.FS_BODY, fontweight="semibold",
             color="#334155", linespacing=1.22, zorder=3,
@@ -636,14 +653,14 @@ def render_legend_png_headless(out_png: str, data: dict, fig_w=5.30, fig_h=6.75,
             f"1–4 port bottlenecks on ≥{q3_k}k AADT corridors (Q3)",
             ha="left", va="top", fontsize=config.FS_BODY, color="#475569", zorder=4,
         )
-        p2_bar_top = y_p2_top - 0.46
-        p2_bar_bot = y_p2_bot + 0.06
+        p2_bar_top = y_p2_top - 0.45
+        p2_bar_bot = y_p2_bot + 0.25
         draw_gridlines(p2_bar_bot, p2_bar_top)
 
-        p2_ys = np.linspace(p2_bar_top - 0.085, p2_bar_bot + 0.085, len(data["p2_rows"]))
-        bar_h_p2 = 0.128
+        p2_ys = np.linspace(p2_bar_top - 0.080, p2_bar_bot + 0.080, len(data["p2_rows"]))
+        bar_h_p2 = 0.120
         for (_up, pts, sites, shape_key, fill_hex, lbl), y_c in zip(data["p2_rows"], p2_ys):
-            verts = _legend_poly_verts(shape_key, card_x0 + 0.25, y_c, 0.054)
+            verts = _legend_poly_verts(shape_key, card_x0 + 0.25, y_c, 0.052)
             ax.add_patch(mpatches.Polygon(
                 verts, closed=True, facecolor=fill_hex, edgecolor=config.P2_OUTLINE_HEX,
                 linewidth=0.85, joinstyle="round", zorder=6,
@@ -659,40 +676,97 @@ def render_legend_png_headless(out_png: str, data: dict, fig_w=5.30, fig_h=6.75,
             ax.text(x_port(pts) + 0.05, y_c, f"{pts} ({sites} sites)",
                     ha="left", va="center", fontsize=config.FS_BODY, fontweight="semibold", color="#1E293B", zorder=5)
 
-        # PANEL 3: Priority 3 — Multifamily L2 Access
+        # Shared DCFC New Ports axis ticks along bottom of Panel 2 (aligned with Panel 1 & Panel 2 bars)
+        ax.plot([bar_x0, bar_x1], [p2_bar_bot, p2_bar_bot], color="#CBD5E1", linewidth=0.65, zorder=2)
+        for tick in axis_ticks:
+            tx = x_port(tick)
+            ax.plot([tx, tx], [p2_bar_bot - 0.025, p2_bar_bot], color="#94A3B8", linewidth=0.70, zorder=3)
+            ax.text(tx, p2_bar_bot - 0.045, str(tick), ha="center", va="top", fontsize=config.FS_BODY, color="#475569", zorder=4)
+        ax.text(card_x0 + 0.11, p2_bar_bot - 0.045, "New DCFC Ports:", ha="left", va="top",
+                fontsize=config.FS_BODY, fontweight="semibold", color="#475569", zorder=4)
+
+        # PANEL 3: Priority 3 — Multifamily L2 Access (Monochromatic Slate-Blue Served vs. Unserved Bars)
         ax.text(
-            card_x0 + 0.11, y_p3_top - 0.06,
+            card_x0 + 0.11, y_p3_top - 0.055,
             f"Priority 3 · Top {top_n_cnt} Counties ({top_n_pct:.0f}% of {p3_tot:,} L2)",
             ha="left", va="top", fontsize=config.FS_SECTION, fontweight="bold", color="#3A5F85", zorder=4,
         )
-        ax.text(
-            card_x0 + 0.11, y_p3_top - 0.25,
-            f"Currently {pct_srv_st:.1f}% of 5+ unit renters live within 400 m\n"
-            f"of public L2; {p3_tot:,} ports target the {pct_uns_st:.1f}% gap",
-            ha="left", va="top", fontsize=config.FS_BODY, color="#475569", linespacing=1.10, zorder=4,
-        )
-        p3_bar_top = y_p3_top - 0.62
-        p3_bar_bot = y_p3_bot + 0.48
-        draw_gridlines(p3_bar_bot, p3_bar_top)
+
+        # Inline monochromatic shade key (Option C slate-blue family only — zero new hue)
+        col_srv_shade = "#DCE7F2"   # Light slate-blue tint = Served <=400 m
+        col_uns_shade = "#4E749C"   # Deep slate-blue shade = Unserved >400 m (targeted by +L2)
+        key_y = y_p3_top - 0.285
+        ax.add_patch(mpatches.Rectangle(
+            (card_x0 + 0.11, key_y - 0.045), 0.14, 0.095,
+            facecolor=col_srv_shade, edgecolor="#64748B", linewidth=0.55, zorder=4,
+        ))
+        ax.text(card_x0 + 0.28, key_y, f"Served ≤400 m ({pct_srv_st:.0f}%)",
+                ha="left", va="center", fontsize=config.FS_BODY, color="#334155", zorder=4)
+        ax.add_patch(mpatches.Rectangle(
+            (card_x0 + 1.92, key_y - 0.045), 0.14, 0.095,
+            facecolor=col_uns_shade, edgecolor="#334155", linewidth=0.55, zorder=4,
+        ))
+        ax.text(card_x0 + 2.09, key_y, f"Unserved >400 m ({pct_uns_st:.0f}%)",
+                ha="left", va="center", fontsize=config.FS_BODY, fontweight="semibold", color="#1E293B", zorder=4)
+
+        p3_bar_x0, p3_bar_x1 = 2.48, 3.84
+
+        def x_rent(val_k):
+            return p3_bar_x0 + (float(val_k) / p3_axis_max) * (p3_bar_x1 - p3_bar_x0)
+
+        p3_bar_top = y_p3_top - 0.44
+        p3_bar_bot = y_p3_bot + 0.66
+        ax.plot([p3_bar_x0, p3_bar_x0], [p3_bar_bot, p3_bar_top], color="#94A3B8", linewidth=0.75, zorder=2)
+        for tick_k in p3_axis_ticks:
+            if tick_k == 0:
+                continue
+            tx = x_rent(tick_k)
+            ax.plot([tx, tx], [p3_bar_bot, p3_bar_top], color="#E2E8F0", linewidth=0.55, linestyle="--", zorder=1.5)
 
         p3_ys = np.linspace(p3_bar_top - 0.075, p3_bar_bot + 0.075, max(1, top_n_cnt))
-        bar_h_p3 = 0.114
-        for (cty, pts, pct_uns), y_c in zip(data["p3_top"], p3_ys):
-            fill_col = _p3_color_for_pct(pct_uns)
-            ax.text(bar_x0 - 0.08, y_c, cty, ha="right", va="center",
+        bar_h_p3 = 0.116
+        for (cty, pts, pct_uns, r_srv, r_uns), y_c in zip(p3_top_norm, p3_ys):
+            ax.text(p3_bar_x0 - 0.08, y_c, cty, ha="right", va="center",
                     fontsize=config.FS_BODY, fontweight="semibold", color="#0F172A", zorder=4)
-            bw = max(0.0, x_port(pts) - bar_x0)
+            srv_w = max(0.0, x_rent(r_srv / 1000.0) - p3_bar_x0)
+            uns_w = max(0.0, x_rent((r_srv + r_uns) / 1000.0) - (p3_bar_x0 + srv_w))
+            tot_w = srv_w + uns_w
+            # Light shade = served <=400 m; Deep shade = unserved >400 m (same Option C slate-blue hue)
+            if srv_w > 0.002:
+                ax.add_patch(mpatches.Rectangle(
+                    (p3_bar_x0, y_c - bar_h_p3 / 2.0), srv_w, bar_h_p3,
+                    facecolor=col_srv_shade, edgecolor="none", zorder=4,
+                ))
+            if uns_w > 0.002:
+                ax.add_patch(mpatches.Rectangle(
+                    (p3_bar_x0 + srv_w, y_c - bar_h_p3 / 2.0), uns_w, bar_h_p3,
+                    facecolor=col_uns_shade, edgecolor="none", zorder=4,
+                ))
+            if srv_w > 0.004 and uns_w > 0.004:
+                ax.plot([p3_bar_x0 + srv_w, p3_bar_x0 + srv_w],
+                        [y_c - bar_h_p3 / 2.0, y_c + bar_h_p3 / 2.0],
+                        color="#FFFFFF", linewidth=0.70, zorder=4.5)
             ax.add_patch(mpatches.Rectangle(
-                (bar_x0, y_c - bar_h_p3 / 2.0), bw, bar_h_p3,
-                facecolor=fill_col, edgecolor="#475569", linewidth=0.60, zorder=4,
+                (p3_bar_x0, y_c - bar_h_p3 / 2.0), tot_w, bar_h_p3,
+                facecolor="none", edgecolor="#475569", linewidth=0.55, zorder=5,
             ))
-            ax.text(x_port(pts) + 0.05, y_c, f"{pts} ({pct_uns:.0f}% uns.)",
+            ax.text(p3_bar_x0 + tot_w + 0.05, y_c, f"+{pts} L2 ({pct_uns:.0f}% uns.)",
                     ha="left", va="center", fontsize=config.FS_BODY,
                     fontweight="bold" if pts >= 50 else "semibold", color="#1E293B", zorder=5)
 
+        # P3 Renter Households X-axis ticks right below county bars
+        ax.plot([p3_bar_x0, p3_bar_x1], [p3_bar_bot, p3_bar_bot], color="#CBD5E1", linewidth=0.65, zorder=2)
+        for tick_k in p3_axis_ticks:
+            tx = x_rent(tick_k)
+            ax.plot([tx, tx], [p3_bar_bot - 0.025, p3_bar_bot], color="#94A3B8", linewidth=0.70, zorder=3)
+            tlbl = "0" if tick_k == 0 else f"{tick_k}k"
+            ax.text(tx, p3_bar_bot - 0.045, tlbl, ha="center", va="top", fontsize=config.FS_BODY, color="#475569", zorder=4)
+        ax.text(card_x0 + 0.11, p3_bar_bot - 0.045, "5+ Unit Renters:", ha="left", va="top",
+                fontsize=config.FS_BODY, fontweight="semibold", color="#475569", zorder=4)
+
         ax.text(
-            card_x0 + 0.11, y_p3_bot + 0.35,
-            f"+{data['p3_other_funded_ports']:,} ports in {data['p3_other_funded_counties']} other counties "
+            card_x0 + 0.11, y_p3_bot + 0.365,
+            f"+{data['p3_other_funded_ports']:,} L2 ports in {data['p3_other_funded_counties']} other counties "
             f"({data['p3_zero_counties']} rural = 0)",
             ha="left", va="center", fontsize=config.FS_BODY, color="#475569", style="italic", zorder=4,
         )
@@ -715,14 +789,11 @@ def render_legend_png_headless(out_png: str, data: dict, fig_w=5.30, fig_h=6.75,
             ax.text(sx + sw_w / 2.0, ramp_y0 + ramp_h / 2.0, chip,
                     ha="center", va="center", fontsize=config.FS_BODY, fontweight="semibold", color=tcol, zorder=5)
 
-        # Shared X-Axis
-        for tick in axis_ticks:
-            tx = x_port(tick)
-            ax.plot([tx, tx], [y_p3_bot - 0.03, y_p3_bot], color="#94A3B8", linewidth=0.75, zorder=3)
-            ax.text(tx, y_p3_bot - 0.055, str(tick), ha="center", va="top", fontsize=config.FS_BODY, color="#475569", zorder=4)
+        # Note line aligned beneath Panel 3 card
         ax.text(
-            (bar_x0 + bar_x1) / 2.0, 0.67, "New Ports (Shared Scale)",
-            ha="center", va="center", fontsize=config.FS_BODY, fontweight="semibold", color="#475569", zorder=4,
+            card_x0 + 0.11, 0.70,
+            "Map choropleth shades counties by % unserved (Option C ramp above)",
+            ha="left", va="center", fontsize=config.FS_BODY, color="#475569", zorder=4,
         )
 
         # Reference strip (ROADS / LABELS)

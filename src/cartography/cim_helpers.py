@@ -218,6 +218,66 @@ def ensure_unique_value_renderer(lyr, field_name: str):
     lyr.symbology = sym
 
 
+def ensure_graduated_point_renderer(lyr, field_name: str, class_specs: list):
+    """
+    Safely apply manual graduated-color + graduated-size point circles on `field_name`.
+
+    Follows ArcGIS Pro 3.7.3 Pitfall #3 & #4:
+      1. Reset via SimpleRenderer if already graduated/unique so re-runs stay clean.
+      2. Generate schema-complete breaks via EqualInterval first (never ManualInterval via arcpy.mp).
+      3. Mutate classificationMethod='Manual', upperBound, label, and CIMVectorMarker in-place.
+    """
+    if not class_specs:
+        return
+    sym = lyr.symbology
+    if sym.renderer.type != "SimpleRenderer":
+        sym.updateRenderer("SimpleRenderer")
+        lyr.symbology = sym
+        sym = lyr.symbology
+
+    if len(class_specs) == 1:
+        sp = class_specs[0]
+        cim = lyr.getDefinition(config.CIM_VERSION)
+        cim.blendingMode = "Alpha"
+        mutate_point_marker_in_place(
+            cim.renderer.symbol.symbol,
+            shape_key="circle",
+            size_pt=sp["size_pt"],
+            fill_hex=sp["hex"],
+            outline_hex=sp.get("outline_hex", "#1E293B"),
+            outline_width=sp.get("outline_w", 0.35),
+            fill_alpha=sp.get("fill_alpha", 85),
+        )
+        lyr.setDefinition(cim)
+        lyr.showLabels = False
+        return
+
+    sym.updateRenderer("GraduatedColorsRenderer")
+    sym.renderer.classificationField = field_name
+    sym.renderer.classificationMethod = "EqualInterval"
+    sym.renderer.breakCount = len(class_specs)
+    lyr.symbology = sym
+
+    cim = lyr.getDefinition(config.CIM_VERSION)
+    cim.blendingMode = "Alpha"
+    cim.renderer.classificationMethod = "Manual"
+    breaks = list(getattr(cim.renderer, "breaks", None) or [])
+    for brk, sp in zip(breaks, class_specs):
+        brk.upperBound = float(sp["upper_incl"])
+        brk.label = str(sp["label"])
+        mutate_point_marker_in_place(
+            brk.symbol.symbol,
+            shape_key="circle",
+            size_pt=sp["size_pt"],
+            fill_hex=sp["hex"],
+            outline_hex=sp.get("outline_hex", "#1E293B"),
+            outline_width=sp.get("outline_w", 0.35),
+            fill_alpha=sp.get("fill_alpha", 85),
+        )
+    lyr.setDefinition(cim)
+    lyr.showLabels = False
+
+
 def is_top_level_layer(lyr) -> bool:
     lname = getattr(lyr, "longName", None) or getattr(lyr, "name", "") or ""
     return "\\" not in lname
