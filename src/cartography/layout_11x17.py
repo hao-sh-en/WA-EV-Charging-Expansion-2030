@@ -27,7 +27,7 @@ from src.cartography.symbology_and_legend import (
     read_live_allocation_stats,
     render_legend_png_headless,
 )
-from src.utils.project_bootstrap import safe_save_aprx
+from src.utils.project_bootstrap import open_layout_view, safe_save_aprx
 from src.utils.provenance import ProvenanceManifest
 
 
@@ -99,9 +99,14 @@ def build_executive_layout_11x17(
     q3_aadt: int = None,
     rebuild_map_frame: bool = False,
     export_pdf: bool = True,
+    is_current_pro: bool = False,
 ) -> dict:
-    """Build or update WA_EV_Expansion_2030_11x17 (no inset) and export 300 DPI PDF."""
+    """Build or update WA_EV_Expansion_2030_11x17 (no inset), open live in Pro UI, and export 300 DPI PDF."""
     t0 = time.perf_counter()
+    # Hard safeguard (Pitfall #8): never delete/recreate an existing MapFrame inside an interactive Pro session
+    if is_current_pro and rebuild_map_frame:
+        print("  [guard] Ignoring rebuild_map_frame=True inside live ArcGIS Pro session (Pitfall #8 safety).")
+        rebuild_map_frame = False
     print(f"\n[layout] Building 11\" x 17\" Executive Layout '{config.LAYOUT_EXECUTIVE}'...")
 
     maps = [m for m in aprx.listMaps() if m.name == config.MAP_EXECUTIVE]
@@ -302,7 +307,8 @@ def build_executive_layout_11x17(
         caveats_body, size_pt=8.0, font_style="Regular", text_hex=config.C_BODY, line_spacing=0.8,
     )
 
-    safe_save_aprx(aprx)
+    safe_save_aprx(aprx, is_current_pro=is_current_pro)
+    open_layout_view(lyt, is_current_pro=is_current_pro)
 
     pdf_out = None
     if export_pdf:

@@ -1,33 +1,80 @@
 # -*- coding: utf-8 -*-
 """
-run_pipeline.py — End-to-End Bootstrap Orchestrator for WA EV Charging Expansion 2030 (V2).
+run_pipeline.py — Interactive ArcGIS Pro Bootstrap Orchestrator for
+WA EV Charging Expansion 2030 (V2).
 
-Edit DATA_YEAR below (or pass --year on the command line) to target a different
-baseline year. Whenever a live keyless public dataset lacks DATA_YEAR, the
-pipeline automatically falls back to the latest available prior year (and
-finally to the bundled data/<SOURCE>/<YEAR>/ archive) and notes it on the final
-11" x 17" layout.
+Designed to run in tandem with ArcGIS Pro via the Python Window
+(Analysis -> Python -> Python Window) so you watch every intermediate
+methodology map, the combined executive map, and the final 11" x 17" layout
+appear live in the ArcGIS Pro UI as each stage completes.
 
-Usage (ArcGIS Pro Python 3.13):
-    python run_pipeline.py
+Usage inside ArcGIS Pro Python Window (Recommended):
+    # Option A (one-liner exec — edit DATA_YEAR below if needed):
+    exec(open(r"C:\\path\\to\\WA-EV-Charging-Expansion-2030\\run_pipeline.py", encoding="utf-8").read())
+
+    # Option B (import & call with custom options):
+    import sys
+    sys.path.insert(0, r"C:\\path\\to\\WA-EV-Charging-Expansion-2030")
+    import run_pipeline
+    run_pipeline.run(year=2025)                  # live keyless data + real-time Pro UI
+    run_pipeline.run(year=2025, offline=True)    # offline using bundled data/2025/ archives
+
+Optional Headless CLI Usage:
     python run_pipeline.py --year 2025 --phase all
-    python run_pipeline.py --year 2025 --save-fallback-2025
     python run_pipeline.py --offline --phase all
 """
 
 import argparse
 import json
+import os
 from pathlib import Path
 import sys
 import time
 
 # =============================================================================
-# Global User-Adjustable Target Data Year (overridable via --year CLI flag)
+# Global User-Adjustable Target Data Year (also overridable via run(year=...))
 # =============================================================================
 DATA_YEAR = 2025
 
-# Ensure repo root is importable when invoked via exec() inside ArcGIS Pro Python Window
-REPO_ROOT = Path(__file__).resolve().parent
+
+def _resolve_repo_root() -> Path:
+    """Resolve repo root safely even when executed via exec(open(...).read()) in ArcGIS Pro."""
+    if "__file__" in globals() and globals()["__file__"]:
+        return Path(globals()["__file__"]).resolve().parent
+
+    # Search sys.path and cwd for config.py + src/
+    candidates = [Path.cwd()] + [Path(p) for p in sys.path if p]
+    try:
+        import arcpy
+        aprx = arcpy.mp.ArcGISProject("CURRENT")
+        if aprx.filePath:
+            ap = Path(aprx.filePath).resolve()
+            candidates.extend([ap.parent, ap.parent.parent])
+    except Exception:
+        pass
+
+    for c in candidates:
+        try:
+            if (c / "config.py").is_file() and (c / "src").is_dir():
+                return c.resolve()
+        except Exception:
+            pass
+
+    raise RuntimeError(
+        "Could not locate repo root containing config.py and src/. "
+        "Add the cloned repo path to sys.path before calling exec(), or use:\n"
+        "  import sys; sys.path.insert(0, r'C:\\path\\to\\WA-EV-Charging-Expansion-2030')\n"
+        "  import run_pipeline; run_pipeline.run()"
+    )
+
+
+def _is_inside_arcgis_pro_gui() -> bool:
+    """Detect whether we are executing inside ArcGIS Pro's embedded Python Window."""
+    exe_name = os.path.basename(sys.executable or "").lower()
+    return "arcgispro" in exe_name
+
+
+REPO_ROOT = _resolve_repo_root()
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
@@ -45,7 +92,12 @@ from src.ingest.wsdot_routes_aadt import (
     ingest_wsdot_aadt,
     ingest_wsdot_state_routes,
 )
-from src.snapshots.intermediate_frames import build_all_intermediate_frames
+from src.snapshots.intermediate_frames import (
+    build_all_intermediate_frames,
+    build_p1_methodology_map,
+    build_p2_methodology_map,
+    build_p3_methodology_map,
+)
 from src.utils.project_bootstrap import open_or_bootstrap_project
 from src.utils.provenance import ProvenanceManifest
 from src.utils.state_check import run_state_report
@@ -76,16 +128,31 @@ def run_pipeline(
     rebuild_map_frame: bool = False,
     export_pdf: bool = True,
     state_report: bool = False,
+    live_ui: bool = True,
 ) -> dict:
+    """
+    Execute the V2 pipeline.
+
+    When running inside ArcGIS Pro's Python Window with `live_ui=True` (default),
+    each intermediate methodology map (P1 Network Range, P2 Congestion AADT,
+    P3 Dasymetric Walkshed), the combined executive map (Map_Executive_2030),
+    and the final 11" x 17" layout open live in the ArcGIS Pro UI as soon as
+    each stage finishes.
+    """
     t0 = time.perf_counter()
     active_phases = list(ALL_PHASES) if (not phases or "all" in phases) else list(phases)
-    print(f"======================================================================")
-    print(f" WA EV Charging Expansion 2030 (V2) | DATA_YEAR={data_year} | offline={offline}")
-    print(f" Phases: {', '.join(active_phases)}")
-    print(f"======================================================================")
-
     aprx, gdb_path, is_current = open_or_bootstrap_project(aprx_path)
-    print(f"[project] APRX={aprx.filePath} | GDB={gdb_path} | inside_pro={is_current}")
+    show_live_ui = bool(is_current and live_ui)
+
+    print("======================================================================")
+    print(
+        f" WA EV Charging Expansion 2030 (V2) | DATA_YEAR={data_year} | "
+        f"offline={offline} | live_ui={show_live_ui}"
+    )
+    print(f" Phases: {', '.join(active_phases)}")
+    print(f" APRX:   {aprx.filePath}")
+    print(f" GDB:    {gdb_path}")
+    print("======================================================================")
 
     manifest = ProvenanceManifest.load_json()
     if manifest is None or "ingest" in active_phases or manifest.requested_data_year != data_year:
@@ -94,6 +161,11 @@ def run_pipeline(
     summary = _load_summary()
     summary["data_year"] = data_year
     summary["offline"] = offline
+
+    # Interleave intermediate methodology maps right after each tier completes
+    # so the user watches P1 -> P2 -> P3 -> Executive -> Layout build live in ArcGIS Pro!
+    want_frames = "frames" in active_phases
+    built_frames = {}
 
     if "ingest" in active_phases:
         summary["afdc_tesla"] = ingest_afdc_and_tesla(
@@ -124,10 +196,21 @@ def run_pipeline(
     if "p1" in active_phases:
         summary["p1"] = run_p1_network_coverage(gdb_path)
         _save_summary(summary)
+        if want_frames:
+            print("\n[frames] Building & opening intermediate P1 map in real time...")
+            built_frames["p1_plate"] = build_p1_methodology_map(
+                aprx, gdb_path, manifest, is_current_pro=show_live_ui
+            )
 
     if "p2" in active_phases:
         summary["p2"] = run_p2_congestion_relief(gdb_path)
         _save_summary(summary)
+        if want_frames:
+            print("\n[frames] Building & opening intermediate P2 map in real time...")
+            q3_live = summary.get("p2", {}).get("q3_aadt_threshold", 29000)
+            built_frames["p2_plate"] = build_p2_methodology_map(
+                aprx, gdb_path, manifest, q3_aadt=q3_live, is_current_pro=show_live_ui
+            )
 
     if "p3" in active_phases:
         tot_target = int(
@@ -143,12 +226,35 @@ def run_pipeline(
         )
         summary["p3"] = run_p3_multifamily_l2(gdb_path, p3_port_budget=p3_budget)
         _save_summary(summary)
+        if want_frames:
+            print("\n[frames] Building & opening intermediate P3 map in real time...")
+            built_frames["p3_plate"] = build_p3_methodology_map(
+                aprx, gdb_path, manifest, is_current_pro=show_live_ui
+            )
 
     q3_aadt = summary.get("p2", {}).get("q3_aadt_threshold")
 
+    # If user ran --phase frames standalone (without p1/p2/p3), build any remaining methodology frames now
+    if want_frames and len(built_frames) < 3:
+        if "p1_plate" not in built_frames:
+            built_frames["p1_plate"] = build_p1_methodology_map(
+                aprx, gdb_path, manifest, is_current_pro=show_live_ui
+            )
+        if "p2_plate" not in built_frames:
+            built_frames["p2_plate"] = build_p2_methodology_map(
+                aprx, gdb_path, manifest, q3_aadt=q3_aadt or 29000, is_current_pro=show_live_ui
+            )
+        if "p3_plate" not in built_frames:
+            built_frames["p3_plate"] = build_p3_methodology_map(
+                aprx, gdb_path, manifest, is_current_pro=show_live_ui
+            )
+    if built_frames:
+        summary["frames"] = built_frames
+        _save_summary(summary)
+
     if "symbology" in active_phases:
         summary["symbology"] = apply_executive_symbology_and_legend(
-            aprx, gdb_path, manifest=manifest, q3_aadt=q3_aadt
+            aprx, gdb_path, manifest=manifest, q3_aadt=q3_aadt, is_current_pro=show_live_ui
         )
         _save_summary(summary)
 
@@ -160,12 +266,7 @@ def run_pipeline(
             q3_aadt=q3_aadt,
             rebuild_map_frame=rebuild_map_frame,
             export_pdf=export_pdf,
-        )
-        _save_summary(summary)
-
-    if "frames" in active_phases:
-        summary["frames"] = build_all_intermediate_frames(
-            aprx, gdb_path, manifest=manifest, q3_aadt=q3_aadt or 29000
+            is_current_pro=show_live_ui,
         )
         _save_summary(summary)
 
@@ -175,12 +276,19 @@ def run_pipeline(
 
     elapsed = time.perf_counter() - t0
     print(f"\n=== PIPELINE COMPLETE in {elapsed:.1f}s ===")
+    if is_current:
+        print("Tip: Inspect the open Map & Layout tabs in ArcGIS Pro, then press Ctrl+S to save your project.")
     return summary
+
+
+def run(year: int = DATA_YEAR, phases=None, offline: bool = False, **kwargs) -> dict:
+    """Ergonomic ArcGIS Pro Python Window entry point: run_pipeline.run(year=2025)."""
+    return run_pipeline(data_year=year, phases=phases, offline=offline, **kwargs)
 
 
 def _parse_args(argv=None):
     parser = argparse.ArgumentParser(
-        description="WA EV Charging Expansion 2030 (V2) — End-to-end ArcGIS Pro pipeline"
+        description="WA EV Charging Expansion 2030 (V2) — Interactive ArcGIS Pro & CLI pipeline"
     )
     parser.add_argument(
         "--year", type=int, default=DATA_YEAR,
@@ -193,7 +301,7 @@ def _parse_args(argv=None):
     )
     parser.add_argument(
         "--aprx", type=str, default=None,
-        help="Path to target .aprx (bootstrapped from template/blank.aprx if missing). Omit inside ArcGIS Pro Python Window.",
+        help="Path to target .aprx for standalone CLI mode. Omit inside ArcGIS Pro Python Window.",
     )
     parser.add_argument(
         "--offline", action="store_true",
@@ -205,7 +313,7 @@ def _parse_args(argv=None):
     )
     parser.add_argument(
         "--rebuild-map-frame", action="store_true",
-        help="Rebuild Z2_Main_Map_Frame from scratch (use standalone only; never while layout tab is open in Pro).",
+        help="Rebuild Z2_Main_Map_Frame from scratch (standalone CLI only; automatically ignored inside live Pro UI).",
     )
     parser.add_argument(
         "--no-pdf", action="store_true",
@@ -219,14 +327,18 @@ def _parse_args(argv=None):
 
 
 if __name__ == "__main__":
-    args = _parse_args()
-    run_pipeline(
-        data_year=args.year,
-        phases=args.phase,
-        aprx_path=args.aprx,
-        offline=args.offline,
-        save_fallback_year=args.save_fallback_year,
-        rebuild_map_frame=args.rebuild_map_frame,
-        export_pdf=not args.no_pdf,
-        state_report=args.state_report,
-    )
+    if _is_inside_arcgis_pro_gui():
+        # Executed directly via exec(open("run_pipeline.py").read()) inside ArcGIS Pro Python Window
+        run_pipeline(data_year=DATA_YEAR)
+    else:
+        args = _parse_args()
+        run_pipeline(
+            data_year=args.year,
+            phases=args.phase,
+            aprx_path=args.aprx,
+            offline=args.offline,
+            save_fallback_year=args.save_fallback_year,
+            rebuild_map_frame=args.rebuild_map_frame,
+            export_pdf=not args.no_pdf,
+            state_report=args.state_report,
+        )

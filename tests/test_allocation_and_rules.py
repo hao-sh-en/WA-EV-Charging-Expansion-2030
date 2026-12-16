@@ -88,3 +88,18 @@ def test_find_local_archive_dir(tmp_path):
     assert yr == 2025 and d.name == "2025"
     d2, yr2 = find_local_archive_dir("AFDC", 2024, data_root=tmp_path)
     assert yr2 == 2024 and d2.name == "2024"
+
+
+def test_run_pipeline_syntax_and_exec_repo_resolution(monkeypatch):
+    """Ensure run_pipeline.py parses cleanly and resolves REPO_ROOT without __file__."""
+    rp = REPO_ROOT / "run_pipeline.py"
+    src = rp.read_text(encoding="utf-8")
+    compile(src, str(rp), "exec")
+    monkeypatch.chdir(REPO_ROOT)
+    # Extract and test _resolve_repo_root logic with __file__ absent
+    ns = {"Path": Path, "sys": sys}
+    start = src.index("def _resolve_repo_root")
+    end = src.index("def _is_inside_arcgis_pro_gui")
+    exec(src[start:end], ns)
+    assert ns["_resolve_repo_root"]() == REPO_ROOT.resolve()
+

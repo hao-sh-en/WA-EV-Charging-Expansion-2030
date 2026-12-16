@@ -28,7 +28,7 @@ from src.cartography.cim_helpers import (
     reorder_operational_layers,
     set_polygon_symbol_colors,
 )
-from src.utils.project_bootstrap import safe_save_aprx
+from src.utils.project_bootstrap import open_and_zoom_map_view, safe_save_aprx
 from src.utils.provenance import ProvenanceManifest
 
 
@@ -89,13 +89,21 @@ def _style_muted_highways(lyr):
     lyr.showLabels = False
 
 
-def _export_methodology_plate(aprx, m, plate_layout_name, title, subtitle, caption, base_filename):
-    """Create/refresh a clean 11\" x 8.5\" landscape plate layout and export 300 DPI PNG + PDF."""
+def _export_methodology_plate(aprx, m, plate_layout_name, title, subtitle, caption, base_filename,
+                              is_current_pro: bool = False):
+    """
+    Create/refresh a clean 11" x 8.5" landscape plate layout and export 300 DPI PNG + PDF.
+    Preserves Plate_MapFrame in-place when updating an existing layout (ArcGIS Pro 3.7 Pitfall #8 safe).
+    """
     W, H = 11.0, 8.5
     existing = [l for l in aprx.listLayouts() if l.name == plate_layout_name]
+    preserved_mf = None
     if existing:
         lyt = existing[0]
         for el in list(lyt.listElements()):
+            if getattr(el, "name", "") == "Plate_MapFrame":
+                preserved_mf = el
+                continue
             try:
                 lyt.deleteElement(el)
             except Exception:
@@ -132,18 +140,22 @@ def _export_methodology_plate(aprx, m, plate_layout_name, title, subtitle, capti
     _add_txt("Plate_Title", 0.48, 7.92, 10.10, 0.28, title, 13.0, "Bold", config.C_INK)
     _add_txt("Plate_Sub", 0.48, 7.67, 10.10, 0.22, subtitle, 8.5, "Regular", config.C_MUTED)
 
-    # Map frame (full WA statewide extent)
-    mf = lyt.createMapFrame(rect_polygon(0.30, 0.92, 10.40, 6.58), m, "Plate_MapFrame")
-    xmin, ymin, xmax, ymax = config.WA_EXTENT_2927
-    dx, dy = (xmax - xmin) * 0.06, (ymax - ymin) * 0.06
-    ext = arcpy.Extent(xmin - dx, ymin - dy, xmax + dx, ymax + dy)
-    ext.spatialReference = m.spatialReference
-    mf.camera.setExtent(ext)
-    mf_cim = mf.getDefinition(config.CIM_VERSION)
-    frame = getattr(mf_cim, "graphicFrame", None)
-    if frame is not None and getattr(frame, "borderSymbol", None) is not None:
-        frame.borderSymbol.symbol.symbolLayers = [make_solid_stroke(config.C_MAP_BORDER, 0.8)]
-        mf.setDefinition(mf_cim)
+    # Map frame (full WA statewide extent; preserved in-place on re-runs to prevent UI deadlock)
+    if preserved_mf is not None:
+        mf = preserved_mf
+        mf.map = m
+    else:
+        mf = lyt.createMapFrame(rect_polygon(0.30, 0.92, 10.40, 6.58), m, "Plate_MapFrame")
+        xmin, ymin, xmax, ymax = config.WA_EXTENT_2927
+        dx, dy = (xmax - xmin) * 0.06, (ymax - ymin) * 0.06
+        ext = arcpy.Extent(xmin - dx, ymin - dy, xmax + dx, ymax + dy)
+        ext.spatialReference = m.spatialReference
+        mf.camera.setExtent(ext)
+        mf_cim = mf.getDefinition(config.CIM_VERSION)
+        frame = getattr(mf_cim, "graphicFrame", None)
+        if frame is not None and getattr(frame, "borderSymbol", None) is not None:
+            frame.borderSymbol.symbol.symbolLayers = [make_solid_stroke(config.C_MAP_BORDER, 0.8)]
+            mf.setDefinition(mf_cim)
 
     # Bottom methodology legend / explanation strip
     _add_rect("Plate_Footer", 0.30, 0.28, 10.40, 0.54, config.C_CARD_BG, config.C_BORDER, 0.65)
@@ -154,10 +166,10 @@ def _export_methodology_plate(aprx, m, plate_layout_name, title, subtitle, capti
     pdf_path = str(config.FRAMES_EXPORT_DIR / f"{base_filename}.pdf")
     lyt.exportToPNG(png_path, resolution=300)
     lyt.exportToPDF(pdf_path, resolution=300, image_quality="BEST", embed_fonts=True)
-    return {"layout": lyt.name, "png": png_path, "pdf": pdf_path}
+    return {"map": m.name, "layout": lyt.name, "png": png_path, "pdf": pdf_path}
 
 
-def build_p1_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest) -> dict:
+def build_p1_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest, is_current_pro: bool = False) -> dict:
     """Map_Method_P1_NetworkRange: 30-mi/15-mi driving Service Area subtraction -> gaps & V2 siting."""
     m = ensure_map(aprx, config.MAP_METHOD_P1)
     ensure_light_gray_basemap(m, transparency=45)
@@ -223,8 +235,9 @@ def build_p1_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest) 
         config.FC_WSDOT_SR_ACTIVE,
         config.FC_WA_COUNTIES,
     ])
+    open_and_zoom_map_view(m, is_current_pro=is_current_pro)
 
-    return _export_methodology_plate(
+    res = _export_methodology_plate(
         aprx, m,
         "Plate_Method_P1_NetworkRange",
         f"Methodology Plate 1: Priority 1 Road-Network Service Area & Gap Extraction ({manifest.requested_data_year})",
@@ -233,10 +246,13 @@ def build_p1_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest) 
         "(dashed contour = 15-mi comparison ring) | Crimson-berry lines = subtracted highway gaps >30 driving mi | "
         "Jade-Moss Diamonds (4-port IS/US) & Moss Crosses (2-port SR) = Network Analyst Minimize-Facilities sites.",
         "Method_Plate_P1_NetworkRange",
+        is_current_pro=is_current_pro,
     )
+    safe_save_aprx(aprx, is_current_pro=is_current_pro)
+    return res
 
 
-def build_p2_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest, q3_aadt: int) -> dict:
+def build_p2_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest, q3_aadt: int, is_current_pro: bool = False) -> dict:
     """Map_Method_P2_CongestionAADT: 1-mi clusters matched to closest WSDOT mainline AADT sensors."""
     m = ensure_map(aprx, config.MAP_METHOD_P2)
     ensure_light_gray_basemap(m, transparency=45)
@@ -307,8 +323,9 @@ def build_p2_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest, 
         config.FC_WSDOT_SR_ACTIVE,
         config.FC_WA_COUNTIES,
     ])
+    open_and_zoom_map_view(m, is_current_pro=is_current_pro)
 
-    return _export_methodology_plate(
+    res = _export_methodology_plate(
         aprx, m,
         "Plate_Method_P2_CongestionAADT",
         f"Methodology Plate 2: Priority 2 Highway Cluster & Mainline AADT Sensor Matching ({manifest.requested_data_year})",
@@ -317,10 +334,13 @@ def build_p2_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest, 
         "Blue lines = direct <=1.5-mi sensor links (purple dashed = closest-sensor fallback) | "
         "Vermilion-to-Gold shapes = eligible small (<=4 port) high-AADT bottlenecks upgraded to 8 ports; slate dots = ineligible clusters.",
         "Method_Plate_P2_CongestionAADT",
+        is_current_pro=is_current_pro,
     )
+    safe_save_aprx(aprx, is_current_pro=is_current_pro)
+    return res
 
 
-def build_p3_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest) -> dict:
+def build_p3_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest, is_current_pro: bool = False) -> dict:
     """Map_Method_P3_DasymetricWalkshed: 400 m public L2 walksheds vs. Code 13 apartments & ACS tracts."""
     m = ensure_map(aprx, config.MAP_METHOD_P3)
     ensure_light_gray_basemap(m, transparency=45)
@@ -348,8 +368,9 @@ def build_p3_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest) 
         config.FC_WA_COUNTIES,
         config.FC_P3_ACS_TRACTS,
     ])
+    open_and_zoom_map_view(m, is_current_pro=is_current_pro)
 
-    return _export_methodology_plate(
+    res = _export_methodology_plate(
         aprx, m,
         "Plate_Method_P3_DasymetricWalkshed",
         f"Methodology Plate 3: Priority 3 Binary Dasymetric Walkshed Anchoring ({manifest.requested_data_year})",
@@ -358,10 +379,13 @@ def build_p3_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest) 
         "(excludes Code 14 condos per RCW 64.90.513 & Code 16 hotels) | Teal circles/halos = unrestricted public L2 stations & 400 m walksheds. "
         "Renters inside each tract are anchored proportionally to Code 13 apartment area inside vs. outside the 400 m walkshed.",
         "Method_Plate_P3_DasymetricWalkshed",
+        is_current_pro=is_current_pro,
     )
+    safe_save_aprx(aprx, is_current_pro=is_current_pro)
+    return res
 
 
-def build_all_intermediate_frames(aprx, gdb_path: str, manifest: ProvenanceManifest = None, q3_aadt: int = 29000) -> dict:
+def build_all_intermediate_frames(aprx, gdb_path: str, manifest: ProvenanceManifest = None, q3_aadt: int = 29000, is_current_pro: bool = False) -> dict:
     """Build and export all three Goal 3 process-oriented methodology map plates."""
     t0 = time.perf_counter()
     print("\n[frames] Building Goal 3 process-oriented intermediate methodology maps...")
@@ -369,10 +393,10 @@ def build_all_intermediate_frames(aprx, gdb_path: str, manifest: ProvenanceManif
         manifest = ProvenanceManifest.load_json() or ProvenanceManifest(requested_data_year=config.DEFAULT_DATA_YEAR)
 
     out = {
-        "p1_plate": build_p1_methodology_map(aprx, gdb_path, manifest),
-        "p2_plate": build_p2_methodology_map(aprx, gdb_path, manifest, q3_aadt=q3_aadt),
-        "p3_plate": build_p3_methodology_map(aprx, gdb_path, manifest),
+        "p1_plate": build_p1_methodology_map(aprx, gdb_path, manifest, is_current_pro=is_current_pro),
+        "p2_plate": build_p2_methodology_map(aprx, gdb_path, manifest, q3_aadt=q3_aadt, is_current_pro=is_current_pro),
+        "p3_plate": build_p3_methodology_map(aprx, gdb_path, manifest, is_current_pro=is_current_pro),
     }
-    safe_save_aprx(aprx)
+    safe_save_aprx(aprx, is_current_pro=is_current_pro)
     print(f"  [ok] Exported all 3 methodology plates to {config.FRAMES_EXPORT_DIR} ({time.perf_counter()-t0:.1f}s)")
     return out

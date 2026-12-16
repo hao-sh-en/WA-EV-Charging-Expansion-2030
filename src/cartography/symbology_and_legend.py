@@ -34,7 +34,7 @@ from src.cartography.cim_helpers import (
     set_maplex_obstacle_weight,
     set_polygon_symbol_colors,
 )
-from src.utils.project_bootstrap import safe_save_aprx
+from src.utils.project_bootstrap import open_and_zoom_map_view, safe_save_aprx
 from src.utils.provenance import ProvenanceManifest
 
 
@@ -770,8 +770,14 @@ def render_legend_png_headless(out_png: str, data: dict, fig_w=5.30, fig_h=6.75,
         rcParams["axes.unicode_minus"] = prev_minus
 
 
-def apply_executive_symbology_and_legend(aprx, gdb_path: str, manifest: ProvenanceManifest = None, q3_aadt: int = None) -> dict:
-    """Build/style Map_Executive_2030 (strictly read-only on GDB) and export legend PNG."""
+def apply_executive_symbology_and_legend(
+    aprx,
+    gdb_path: str,
+    manifest: ProvenanceManifest = None,
+    q3_aadt: int = None,
+    is_current_pro: bool = False,
+) -> dict:
+    """Build/style Map_Executive_2030 (strictly read-only on GDB), open live in Pro UI, and export legend PNG."""
     t0 = time.perf_counter()
     print(f"\n[cartography] Styling '{config.MAP_EXECUTIVE}' & generating 300 DPI legend...")
 
@@ -794,9 +800,10 @@ def apply_executive_symbology_and_legend(aprx, gdb_path: str, manifest: Provenan
         config.FC_WA_STATE_SHADOW,
     ]
     reorder_operational_layers(m, top_to_bottom)
+    open_and_zoom_map_view(m, is_current_pro=is_current_pro)
 
     stats = read_live_allocation_stats(gdb_path, manifest=manifest, q3_aadt=q3_aadt)
     legend_png = render_legend_png_headless(str(config.LEGEND_PNG_PATH), stats)
-    safe_save_aprx(aprx)
+    safe_save_aprx(aprx, is_current_pro=is_current_pro)
     print(f"  [ok] Executive symbology & legend complete ({time.perf_counter()-t0:.1f}s)")
     return {"map_name": m.name, "legend_png": legend_png, "stats": stats}

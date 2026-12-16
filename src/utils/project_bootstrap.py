@@ -19,6 +19,11 @@ import urllib.request
 import config
 
 
+# Active ArcGISProject reference (set by open_or_bootstrap_project) so
+# save_memory_to_gdb can safely detach stale map layers on interactive re-runs.
+_ACTIVE_APRX = None
+
+
 WA_COUNTY_MAP = {
     "1": "Adams", "01": "Adams", "001": "Adams",
     "3": "Asotin", "03": "Asotin", "003": "Asotin",
@@ -88,13 +93,29 @@ def ensure_dirs():
         d.mkdir(parents=True, exist_ok=True)
 
 
+def _is_template_aprx(path_str) -> bool:
+    if not path_str:
+        return False
+    try:
+        return Path(path_str).resolve() == config.TEMPLATE_APRX_PATH.resolve()
+    except Exception:
+        return False
+
+
 def open_or_bootstrap_project(aprx_path=None):
     """
-    Open the active ArcGIS Pro project ('CURRENT') when running inside Pro's
-    Python Window, or open/bootstrap a standalone .aprx from template/blank.aprx.
+    Open the active ArcGIS Pro project ('CURRENT') when running inside ArcGIS Pro's
+    Python Window (primary interactive workflow), or open/bootstrap a standalone
+    .aprx from template/blank.aprx when running from the CLI.
+
+    If the user opened template/blank.aprx directly in ArcGIS Pro (or opened a
+    project whose default .gdb does not exist yet), automatically creates/points
+    the default geodatabase at <repo_root>/WA-EV-Charging-Expansion-2030.gdb
+    (never creating a .gdb inside the tracked template/ folder).
 
     Returns (aprx, gdb_path_str, is_current_pro_session).
     """
+    global _ACTIVE_APRX
     import arcpy
 
     ensure_dirs()
@@ -102,14 +123,28 @@ def open_or_bootstrap_project(aprx_path=None):
     if aprx_path is None:
         try:
             aprx = arcpy.mp.ArcGISProject("CURRENT")
+            aprx_file = Path(aprx.filePath).resolve() if aprx.filePath else None
             gdb = aprx.defaultGeodatabase
-            if not gdb or not arcpy.Exists(gdb):
-                proj_dir = Path(aprx.filePath).parent
-                gdb_path = proj_dir / f"{config.PROJECT_NAME}.gdb"
+
+            if _is_template_aprx(aprx.filePath):
+                # Keep tracked template/ clean: route default GDB to gitignored repo root
+                gdb_path = config.DEFAULT_GDB_PATH
                 if not gdb_path.exists():
-                    arcpy.management.CreateFileGDB(str(proj_dir), gdb_path.name)
+                    arcpy.management.CreateFileGDB(str(gdb_path.parent), gdb_path.name)
+                    print(f"[bootstrap] Created default File Geodatabase: {gdb_path}")
                 aprx.defaultGeodatabase = str(gdb_path)
                 gdb = str(gdb_path)
+            elif not gdb or not arcpy.Exists(gdb):
+                proj_dir = aprx_file.parent if aprx_file else config.REPO_ROOT
+                gdb_name = f"{aprx_file.stem}.gdb" if aprx_file else f"{config.PROJECT_NAME}.gdb"
+                gdb_path = proj_dir / gdb_name
+                if not gdb_path.exists():
+                    arcpy.management.CreateFileGDB(str(proj_dir), gdb_path.name)
+                    print(f"[bootstrap] Created default File Geodatabase: {gdb_path}")
+                aprx.defaultGeodatabase = str(gdb_path)
+                gdb = str(gdb_path)
+
+            _ACTIVE_APRX = aprx
             return aprx, str(gdb), True
         except Exception:
             aprx_path = config.DEFAULT_APRX_PATH
@@ -126,6 +161,7 @@ def open_or_bootstrap_project(aprx_path=None):
         print(f"[bootstrap] Created {aprx_file.name} from {config.TEMPLATE_APRX_PATH.name}")
 
     aprx = arcpy.mp.ArcGISProject(str(aprx_file))
+    _ACTIVE_APRX = aprx
     existing_gdb = Path(aprx.defaultGeodatabase) if aprx.defaultGeodatabase else None
     if existing_gdb and existing_gdb.exists():
         return aprx, str(existing_gdb), False
@@ -140,6 +176,67 @@ def open_or_bootstrap_project(aprx_path=None):
     except OSError:
         pass
     return aprx, str(gdb_file), False
+
+
+def open_and_zoom_map_view(m, is_current_pro: bool = False):
+    """
+    When running inside ArcGIS Pro's Python Window, open the map tab in the UI
+    in real time and frame Washington State (WKID 2927). No-op in headless CLI.
+    """
+    if not is_current_pro:
+        return None
+    import arcpy
+
+    try:
+        mv = m.openView()
+        xmin, ymin, xmax, ymax = config.WA_EXTENT_2927
+        dx, dy = (xmax - xmin) * 0.06, (ymax - ymin) * 0.06
+        ext = arcpy.Extent(xmin - dx, ymin - dy, xmax + dx, ymax + dy)
+        ext.spatialReference = arcpy.SpatialReference(config.OUT_WKID)
+        if mv is not None and getattr(mv, "camera", None) is not None:
+            mv.camera.setExtent(ext)
+        print(f"  [UI] Opened '{m.name}' live in ArcGIS Pro.")
+        return mv
+    except Exception as exc:
+        print(f"  [note] Could not auto-open view for '{m.name}': {exc}")
+        return None
+
+
+def open_layout_view(lyt, is_current_pro: bool = False):
+    """
+    When running inside ArcGIS Pro's Python Window, open the finished layout tab
+    in the UI AFTER all MapFrame creation is complete (Pitfall #8 safe).
+    """
+    if not is_current_pro:
+        return None
+    try:
+        lv = lyt.openView()
+        print(f"  [UI] Opened layout '{lyt.name}' live in ArcGIS Pro.")
+        return lv
+    except Exception as exc:
+        print(f"  [note] Could not auto-open layout '{lyt.name}': {exc}")
+        return None
+
+
+def _detach_open_map_layers(fc_name: str):
+    """Remove any open map layers referencing fc_name so GDB overwrites never hit schema locks."""
+    if _ACTIVE_APRX is None:
+        return
+    target = fc_name.lower()
+    try:
+        for m in _ACTIVE_APRX.listMaps():
+            for lyr in list(m.listLayers()):
+                try:
+                    ds_match = (
+                        lyr.supports("DATASOURCE")
+                        and os.path.basename(str(lyr.dataSource or "")).lower() == target
+                    )
+                    if (getattr(lyr, "name", "") or "").lower() == target or ds_match:
+                        m.removeLayer(lyr)
+                except Exception:
+                    pass
+    except Exception:
+        pass
 
 
 @contextmanager
@@ -174,6 +271,7 @@ def save_memory_to_gdb(mem_path, gdb_path, out_name, is_table=False):
     """
     import arcpy
 
+    _detach_open_map_layers(out_name)
     out_path = os.path.join(str(gdb_path), out_name)
     try:
         if arcpy.Exists(out_path):
@@ -194,12 +292,30 @@ def save_memory_to_gdb(mem_path, gdb_path, out_name, is_table=False):
     return out_path
 
 
-def safe_save_aprx(aprx) -> str:
+def safe_save_aprx(aprx, is_current_pro: bool = False) -> str:
     """
-    Save the ArcGIS Pro project cleanly. If the .aprx is currently locked by an
-    open ArcGIS Pro GUI window during a standalone run, fall back to saveACopy()
-    under exports/ so the pipeline completes and exports all PDF/PNG deliverables.
+    Save the ArcGIS Pro project cleanly:
+      - If the user opened tracked template/blank.aprx directly, NEVER overwrite
+        template/blank.aprx in Git; save a working copy to <repo_root>/WA-EV-Charging-Expansion-2030.aprx.
+      - Inside an interactive ArcGIS Pro session on any other .aprx, save in-place.
+      - In standalone mode when the target .aprx is locked by an open Pro window,
+        save a copy to exports/WA-EV-Charging-Expansion-2030_built.aprx.
     """
+    if _is_template_aprx(getattr(aprx, "filePath", None)):
+        working_copy = config.DEFAULT_APRX_PATH
+        try:
+            aprx.saveACopy(str(working_copy))
+            print(
+                f"  [note] Keeping tracked template/blank.aprx clean; saved working project copy to: {working_copy}"
+            )
+            return str(working_copy)
+        except OSError:
+            config.EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
+            alt_path = config.EXPORTS_DIR / f"{config.PROJECT_NAME}_built.aprx"
+            aprx.saveACopy(str(alt_path))
+            print(f"  [note] Saved working project copy to: {alt_path}")
+            return str(alt_path)
+
     try:
         aprx.save()
         return str(aprx.filePath)
