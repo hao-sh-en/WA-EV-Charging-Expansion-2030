@@ -32,9 +32,10 @@ import sys
 import time
 
 # =============================================================================
-# Global User-Adjustable Target Data Year (also overridable via run(year=...))
+# Global User-Adjustable Settings (also overridable via run(...) / CLI flags)
 # =============================================================================
 DATA_YEAR = 2025
+USE_CACHED_DATA = True  # True = use bundled data/<SOURCE>/<YEAR>/ archives (fast, no live pulls); False = pull live APIs
 
 
 def _resolve_repo_root() -> Path:
@@ -123,7 +124,7 @@ def run_pipeline(
     data_year: int = DATA_YEAR,
     phases=None,
     aprx_path: str = None,
-    offline: bool = False,
+    offline: bool = USE_CACHED_DATA,
     save_fallback_year: int = None,
     rebuild_map_frame: bool = False,
     export_pdf: bool = True,
@@ -304,13 +305,14 @@ def run_pipeline(
 def run(
     year: int = DATA_YEAR,
     phases=None,
-    offline: bool = False,
+    offline: bool = USE_CACHED_DATA,
     return_summary: bool = False,
     **kwargs,
 ):
     """
     Ergonomic ArcGIS Pro Python Window entry point:
-        run_pipeline.run(year=2025)
+        run_pipeline.run(year=2025)              # uses cached data/2025/ archives by default
+        run_pipeline.run(year=2025, offline=False)  # pull fresh live APIs
 
     Returns None by default so ArcGIS Pro's interactive Python Window does not
     dump the full nested summary dict to the console (pass return_summary=True
@@ -337,9 +339,14 @@ def _parse_args(argv=None):
         "--aprx", type=str, default=None,
         help="Path to target .aprx for standalone CLI mode. Omit inside ArcGIS Pro Python Window.",
     )
-    parser.add_argument(
-        "--offline", action="store_true",
-        help="Force loading from bundled data/<SOURCE>/<YEAR>/ archives without live network requests.",
+    mode_grp = parser.add_mutually_exclusive_group()
+    mode_grp.add_argument(
+        "--offline", dest="offline", action="store_true", default=USE_CACHED_DATA,
+        help="Use bundled data/<SOURCE>/<YEAR>/ cached archives without live network requests (default).",
+    )
+    mode_grp.add_argument(
+        "--live", dest="offline", action="store_false",
+        help="Enable live keyless public API pulls instead of cached repo archives.",
     )
     parser.add_argument(
         "--save-fallback-year", type=int, default=None,

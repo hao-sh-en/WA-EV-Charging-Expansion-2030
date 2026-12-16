@@ -40,13 +40,28 @@ class ProvenanceManifest:
     def record(self, rec: SourceRecord):
         self.sources[rec.source_key] = rec
 
+    def any_year_fallback(self) -> bool:
+        return any(s.actual_year != s.requested_year for s in self.sources.values())
+
     def any_fallback(self) -> bool:
         return any(s.fell_back for s in self.sources.values())
 
+    def is_cached_mode(self) -> bool:
+        if not self.sources:
+            return False
+        non_afdc = [s for k, s in self.sources.items() if k != "afdc"]
+        return bool(non_afdc) and all(s.mode == "local_archive" for s in non_afdc)
+
     def fallback_notes(self) -> List[str]:
+        cached_all = self.is_cached_mode()
         notes = []
         for s in self.sources.values():
             if not s.fell_back:
+                continue
+            if cached_all:
+                # In intentional cached-data mode, only list sources whose vintage differs from target year
+                if s.actual_year != s.requested_year:
+                    notes.append(f"{s.display_name}: {s.vintage_label or s.actual_year}")
                 continue
             if s.mode == "local_archive":
                 notes.append(f"{s.display_name}: bundled {s.vintage_label or s.actual_year} archive")
@@ -63,15 +78,17 @@ class ProvenanceManifest:
 
     def format_sources_strip(self) -> str:
         """Build the dynamic bottom-left Z3_Sources_Credits citation line."""
+        cached_all = self.is_cached_mode()
+
         def _lbl(key, default_name):
             rec = self.sources.get(key)
             if not rec:
                 return f"{default_name} ({self.requested_data_year})"
             v = rec.vintage_label or str(rec.actual_year)
-            if rec.fell_back and rec.mode == "local_archive":
-                return f"{default_name} ({v} archive)"
-            if rec.fell_back:
+            if rec.actual_year != rec.requested_year:
                 return f"{default_name} ({v}*)"
+            if (not cached_all) and rec.fell_back and rec.mode == "local_archive":
+                return f"{default_name} ({v} archive)"
             return f"{default_name} ({v})"
 
         parts = [
@@ -89,7 +106,9 @@ class ProvenanceManifest:
             + " | NAD 1983 HARN WA StatePlane S. (WKID 2927)"
             + f" | Target: {self.requested_data_year}"
         )
-        if self.any_fallback():
+        if cached_all:
+            line += " (cached; *yr fallback)" if self.any_year_fallback() else " (cached)"
+        elif self.any_fallback():
             line += " (*fallback)"
         line += " | WA Governor / WSDOT · AI Assistance: Google Gemini 4 Neon"
         return line
@@ -97,6 +116,16 @@ class ProvenanceManifest:
     def format_fallback_caveat(self) -> str:
         """Return a concise caveat bullet summarizing any year/offline fallbacks."""
         notes = self.fallback_notes()
+        if self.is_cached_mode():
+            if not notes:
+                return (
+                    f"• Cached Data Snapshot ({self.requested_data_year}): Loaded from bundled repo "
+                    f"data/{self.requested_data_year}/ archives (live API pull disabled)."
+                )
+            return (
+                f"• Cached Data Snapshot (Target {self.requested_data_year}): Loaded from bundled repo archives "
+                f"(live pull disabled); vintage adjustments — {'; '.join(notes)}."
+            )
         if not notes:
             return (
                 f"• Data Vintage ({self.requested_data_year}): All live sources resolved to "
