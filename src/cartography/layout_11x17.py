@@ -210,20 +210,20 @@ def build_executive_layout_11x17(
         (
             "P1", config.C_P1,
             f"Priority 1 · Corridor Coverage ({p1_ports:,} Ports)",
-            f"Active WSDOT routes >{config.P1_PRIMARY_DRIVE_MI:.0f} driving mi from open-to-all DCFC "
-            f"(Network Analyst SA, incl. OR/ID/BC & open Tesla); 4/site IS/US, 2/site SR ({p1_sites} sites).",
+            f"Subtracted {config.P1_PRIMARY_DRIVE_MI:.0f}-mi Network Analyst driving zones around open-to-all PNW DCFC "
+            f"(incl. OR/ID/BC & open Tesla) from WSDOT highways; Minimize-Facilities siting closes all gaps ({p1_sites} sites).",
         ),
         (
             "P2", config.C_P2,
             f"Priority 2 · Congestion Relief ({p2_ports:,} Ports)",
-            f"1-mi highway DCFC clusters (non-Tesla + open Tesla) with ≤{config.P2_ELIGIBLE_MAX_PORTS} ports "
-            f"and {aadt_yr} mainline AADT ≥{q3_val:,} (Q3), upgraded to {config.P2_TARGET_UPGRADE_PORTS}-port hubs ({p2_clusters} clusters).",
+            f"Dissolved highway DCFC into 1-mi clusters (merging open Tesla stalls) and joined {aadt_yr} mainline AADT; "
+            f"small clusters (≤{config.P2_ELIGIBLE_MAX_PORTS} ports) on ≥{q3_val:,} AADT (Q3) corridors upgrade to {config.P2_TARGET_UPGRADE_PORTS} ports ({p2_clusters} clusters).",
         ),
         (
             "P3", config.C_P3,
             f"Priority 3 · Multifamily L2 Access ({p3_ports:,} Ports)",
-            "ACS B25032 5+ unit renters >400 m (~5-min walk) from public L2, anchored to WaTech "
-            "Code 13 apartments; remaining ports allocated via Hamilton method.",
+            "Anchored ACS 5+ unit renters to WaTech apartment parcels (Code 13) vs. 400 m (~5-min walk) public L2 walksheds; "
+            "remaining ports cascade proportionally to unserved renters via Hamilton allocation.",
         ),
     ]
 
@@ -286,16 +286,16 @@ def build_executive_layout_11x17(
     )
 
     caveats_body = (
-        f"• Road-Network Siting & Code: P1 uses Network Analyst {config.P1_PRIMARY_DRIVE_MI:.0f}-mi SA and "
-        "Minimize-Facilities siting (15-mi ring archived); interchanges need utility screening. "
-        "Repo: https://github.com/hao-sh-en/WA-EV-Charging-Expansion-2030\n"
-        f"• Ports ≠ Dollars: DC Fast (P1+P2 = {dcfc_ports:,}, {dcfc_pct:.1f}%) carries far higher "
-        f"civil/electrical cost per port than L2 grants (P3 = {p3_ports:,}, {l2_pct:.1f}%).\n"
-        "• Scope: Excludes private, dealer, and non-open Tesla sites; excludes condos "
-        "(Code 14, RCW 64.90.513) and hotels (Code 16, resort area bias).\n"
-        "• Funding & Rural: Coordinate with WSDOT NEVI and WA WAEVCP. "
-        f"{stats['p3_zero_counties']} rural counties get 0 P3 L2 ({stats['p3_zero_uns_pct']:.2f}% of unserved renters) "
-        "and are served via P1 corridor grants.\n"
+        "• Reproducible GIS Pipeline & Grid Screening: All maps and companion methodology plates are built end-to-end "
+        "in Python/ArcGIS Pro (15-mi range ring archived); exact sites still require utility transformer screening. "
+        "Source: https://github.com/hao-sh-en/WA-EV-Charging-Expansion-2030\n"
+        f"• Cost Mix (Ports ≠ Dollars): DC Fast buildout (Priority 1+2 = {dcfc_ports:,} ports, {dcfc_pct:.1f}%) requires "
+        f"far higher civil and electrical investment per port than Level 2 grants (Priority 3 = {p3_ports:,}, {l2_pct:.1f}%).\n"
+        "• Public-Access & Statutory Scope: Baseline excludes private, dealer, and Tesla-only sites; Priority 3 excludes "
+        "condos (Code 14, RCW 64.90.513) and hotels (Code 16, resort parcel bias).\n"
+        "• Deployment & Rural Balance: Coordinate awards with WSDOT NEVI and WA Commerce WAEVCP. "
+        f"The {stats['p3_zero_counties']} lowest-renter rural counties get 0 Priority 3 L2 ({stats['p3_zero_uns_pct']:.2f}% of unserved renters) "
+        "and are served via Priority 1 corridors.\n"
         + manifest.format_fallback_caveat()
     ).replace("&", "&amp;")
     _add_text(

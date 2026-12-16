@@ -135,12 +135,12 @@ class ProvenanceManifest:
         if self.is_cached_mode():
             if not notes:
                 return (
-                    f"• Cached Data Snapshot ({self.requested_data_year}): Loaded from bundled repo "
-                    f"data/{self.requested_data_year}/ archives (live API pull disabled)."
+                    f"• Cached Data Snapshot ({self.requested_data_year}): Built from bundled repo "
+                    f"data/{self.requested_data_year}/ archives (reproducible offline mode)."
                 )
             return (
-                f"• Cached Data Snapshot (Target {self.requested_data_year}): Loaded from bundled repo archives "
-                f"(live pull disabled); vintage adjustments — {'; '.join(notes)}."
+                f"• Cached Data Snapshot (Target {self.requested_data_year}): Built from bundled repo archives; "
+                f"prior vintages used where {self.requested_data_year} is unpublished ({'; '.join(notes)})."
             )
         if not notes:
             return (
