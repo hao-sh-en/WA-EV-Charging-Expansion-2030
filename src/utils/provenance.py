@@ -172,47 +172,48 @@ class ProvenanceManifest:
         return m
 
     def write_to_gdb(self, gdb_path: str):
-        """Persist provenance records into V2_Data_Provenance GDB table."""
+        """Persist provenance records into V2_Data_Provenance GDB table (memory-staged, addOutputsToMap=False)."""
         import arcpy
-        from src.utils.project_bootstrap import cleanup_memory, save_memory_to_gdb
+        from src.utils.project_bootstrap import cleanup_memory, headless_gp_env, save_memory_to_gdb
 
-        mem_tbl = r"memory\V2_Data_Provenance_tmp"
-        cleanup_memory([mem_tbl])
-        arcpy.management.CreateTable("memory", "V2_Data_Provenance_tmp")
-        fields = [
-            ("Source_Key", "TEXT", 40),
-            ("Display_Name", "TEXT", 80),
-            ("Requested_Year", "LONG", None),
-            ("Actual_Year", "LONG", None),
-            ("Mode", "TEXT", 30),
-            ("Fell_Back", "SHORT", None),
-            ("Record_Count", "LONG", None),
-            ("Vintage_Label", "TEXT", 80),
-            ("Location", "TEXT", 255),
-            ("Note", "TEXT", 255),
-        ]
-        for fname, ftype, flen in fields:
-            if flen:
-                arcpy.management.AddField(mem_tbl, fname, ftype, field_length=flen)
-            else:
-                arcpy.management.AddField(mem_tbl, fname, ftype)
+        with headless_gp_env(gdb_path):
+            mem_tbl = r"memory\V2_Data_Provenance_tmp"
+            cleanup_memory([mem_tbl])
+            arcpy.management.CreateTable("memory", "V2_Data_Provenance_tmp")
+            fields = [
+                ("Source_Key", "TEXT", 40),
+                ("Display_Name", "TEXT", 80),
+                ("Requested_Year", "LONG", None),
+                ("Actual_Year", "LONG", None),
+                ("Mode", "TEXT", 30),
+                ("Fell_Back", "SHORT", None),
+                ("Record_Count", "LONG", None),
+                ("Vintage_Label", "TEXT", 80),
+                ("Location", "TEXT", 255),
+                ("Note", "TEXT", 255),
+            ]
+            for fname, ftype, flen in fields:
+                if flen:
+                    arcpy.management.AddField(mem_tbl, fname, ftype, field_length=flen)
+                else:
+                    arcpy.management.AddField(mem_tbl, fname, ftype)
 
-        with arcpy.da.InsertCursor(mem_tbl, [f[0] for f in fields]) as cur:
-            for rec in self.sources.values():
-                cur.insertRow([
-                    rec.source_key[:40],
-                    rec.display_name[:80],
-                    int(rec.requested_year),
-                    int(rec.actual_year),
-                    rec.mode[:30],
-                    1 if rec.fell_back else 0,
-                    int(rec.record_count),
-                    (rec.vintage_label or str(rec.actual_year))[:80],
-                    rec.location[:255],
-                    rec.note[:255],
-                ])
-        save_memory_to_gdb(mem_tbl, gdb_path, config.TBL_PROVENANCE, is_table=True)
-        cleanup_memory([mem_tbl])
+            with arcpy.da.InsertCursor(mem_tbl, [f[0] for f in fields]) as cur:
+                for rec in self.sources.values():
+                    cur.insertRow([
+                        rec.source_key[:40],
+                        rec.display_name[:80],
+                        int(rec.requested_year),
+                        int(rec.actual_year),
+                        rec.mode[:30],
+                        1 if rec.fell_back else 0,
+                        int(rec.record_count),
+                        (rec.vintage_label or str(rec.actual_year))[:80],
+                        rec.location[:255],
+                        rec.note[:255],
+                    ])
+            save_memory_to_gdb(mem_tbl, gdb_path, config.TBL_PROVENANCE, is_table=True)
+            cleanup_memory([mem_tbl])
 
 
 def find_local_archive_dir(

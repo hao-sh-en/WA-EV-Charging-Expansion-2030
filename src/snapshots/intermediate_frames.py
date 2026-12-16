@@ -22,6 +22,7 @@ from src.cartography.cim_helpers import (
     ensure_layer_from_gdb,
     ensure_light_gray_basemap,
     ensure_map,
+    ensure_unique_value_renderer,
     make_solid_fill,
     make_solid_stroke,
     mutate_point_marker_in_place,
@@ -72,11 +73,7 @@ def _style_simple_point(lyr, shape_key, size_pt, fill_hex, outline_hex, outline_
 
 def _style_muted_highways(lyr):
     lyr.transparency = 40
-    sym = lyr.symbology
-    sym.updateRenderer("UniqueValueRenderer")
-    sym.renderer.fields = ["RT_TYPEA"]
-    sym.renderer.useDefaultSymbol = False
-    lyr.symbology = sym
+    ensure_unique_value_renderer(lyr, "RT_TYPEA")
     cim = lyr.getDefinition(config.CIM_VERSION)
     cim.blendingMode = "Alpha"
     for grp in (cim.renderer.groups or []):
@@ -211,11 +208,7 @@ def build_p1_methodology_map(
     _style_simple_point(lyr_dcfc, "circle", 4.0, "#1E293B", "#FFFFFF", outline_w=0.45)
 
     lyr_gaps = ensure_layer_from_gdb(m, gdb_path, config.FC_P1_GAPS_30MI)
-    sym = lyr_gaps.symbology
-    sym.updateRenderer("UniqueValueRenderer")
-    sym.renderer.fields = ["RT_TYPEA"]
-    sym.renderer.useDefaultSymbol = False
-    lyr_gaps.symbology = sym
+    ensure_unique_value_renderer(lyr_gaps, "RT_TYPEA")
     cim = lyr_gaps.getDefinition(config.CIM_VERSION)
     cim.blendingMode = "Alpha"
     for grp in (cim.renderer.groups or []):
@@ -234,11 +227,7 @@ def build_p1_methodology_map(
     lyr_gaps.setDefinition(cim)
 
     lyr_sites = ensure_layer_from_gdb(m, gdb_path, config.FC_P1_NEW_STATIONS)
-    sym_s = lyr_sites.symbology
-    sym_s.updateRenderer("UniqueValueRenderer")
-    sym_s.renderer.fields = ["New_Ports"]
-    sym_s.renderer.useDefaultSymbol = False
-    lyr_sites.symbology = sym_s
+    ensure_unique_value_renderer(lyr_sites, "New_Ports")
     cim_s = lyr_sites.getDefinition(config.CIM_VERSION)
     cim_s.blendingMode = "Alpha"
     for grp in (cim_s.renderer.groups or []):
@@ -330,11 +319,7 @@ def build_p2_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest, 
     _style_simple_polygon(lyr_cpoly, "#F97316", 20, "#C2410C", 0.65)
 
     lyr_links = ensure_layer_from_gdb(m, gdb_path, config.FC_P2_SENSOR_LINKS)
-    sym_l = lyr_links.symbology
-    sym_l.updateRenderer("UniqueValueRenderer")
-    sym_l.renderer.fields = ["Match_Type"]
-    sym_l.renderer.useDefaultSymbol = False
-    lyr_links.symbology = sym_l
+    ensure_unique_value_renderer(lyr_links, "Match_Type")
     cim_l = lyr_links.getDefinition(config.CIM_VERSION)
     cim_l.blendingMode = "Alpha"
     for grp in (cim_l.renderer.groups or []):
@@ -351,11 +336,7 @@ def build_p2_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest, 
     _style_simple_point(lyr_inelig, "circle", 4.2, "#64748B", "#FFFFFF", outline_w=0.50, fill_alpha=85)
 
     lyr_elig = ensure_layer_from_gdb(m, gdb_path, config.FC_P2_UPGRADES_Q3)
-    sym_e = lyr_elig.symbology
-    sym_e.updateRenderer("UniqueValueRenderer")
-    sym_e.renderer.fields = ["Upgrade_Ports"]
-    sym_e.renderer.useDefaultSymbol = False
-    lyr_elig.symbology = sym_e
+    ensure_unique_value_renderer(lyr_elig, "Upgrade_Ports")
     spec_by_val = {str(up): (hx, sz, sh) for up, _lbl, hx, sz, sh in config.P2_SPECS}
     cim_e = lyr_elig.getDefinition(config.CIM_VERSION)
     cim_e.blendingMode = "Alpha"
