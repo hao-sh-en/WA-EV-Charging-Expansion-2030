@@ -103,12 +103,12 @@ def run_p2_congestion_relief(gdb_path: str, q3_override: int = None) -> dict:
         try:
             sr_out = arcpy.SpatialReference(config.OUT_WKID)
 
-            # 1. Select WA non-Tesla DCFC within highway proximity
+            # 1. Select WA non-Tesla DCFC within highway proximity (NEW_SELECTION respects the where_clause)
             nt_lyr = arcpy.management.MakeFeatureLayer(dcfc_nt_fc, "p2_nt_wa_lyr", "State = 'WA'")[0]
             arcpy.management.SelectLayerByLocation(
                 nt_lyr, "WITHIN_A_DISTANCE", sr_act_fc,
                 search_distance=f"{config.P2_HIGHWAY_SEARCH_MI} Miles",
-                selection_type="SUBSET_SELECTION",
+                selection_type="NEW_SELECTION",
             )
             mem_hwy_sites = mpath("p2_hwy_sites_wa")
             arcpy.management.CopyFeatures(nt_lyr, mem_hwy_sites)

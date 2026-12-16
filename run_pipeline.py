@@ -282,14 +282,42 @@ def run_pipeline(
 
     elapsed = time.perf_counter() - t0
     print(f"\n=== PIPELINE COMPLETE in {elapsed:.1f}s ===")
+    p1_s = summary.get("p1", {})
+    p2_s = summary.get("p2", {})
+    p3_s = summary.get("p3", {})
+    afdc_s = summary.get("afdc_tesla", {})
+    if p1_s or p2_s or p3_s:
+        print(
+            f"  Summary ({data_year}): Baseline={afdc_s.get('baseline_wa_public_ports', 0):,} -> "
+            f"+{afdc_s.get('expansion_target_ports', 0):,} ports | "
+            f"P1={p1_s.get('p1_new_ports', 0)} ({p1_s.get('new_sites_total', 0)} sites) | "
+            f"P2={p2_s.get('p2_upgrade_ports', 0)} ({p2_s.get('eligible_clusters', 0)} clusters, Q3={p2_s.get('q3_aadt_threshold', 0):,}) | "
+            f"P3={p3_s.get('p3_allocated_ports', 0)} ({p3_s.get('funded_counties', 0)} counties)"
+        )
+    if summary.get("layout", {}).get("pdf_path"):
+        print(f"  Executive PDF: {summary['layout']['pdf_path']}")
     if is_current:
-        print("Tip: Inspect the open Map & Layout tabs in ArcGIS Pro, then press Ctrl+S to save your project.")
+        print("  Tip: Inspect the open Map & Layout tabs in ArcGIS Pro, then press Ctrl+S to save your project.")
     return summary
 
 
-def run(year: int = DATA_YEAR, phases=None, offline: bool = False, **kwargs) -> dict:
-    """Ergonomic ArcGIS Pro Python Window entry point: run_pipeline.run(year=2025)."""
-    return run_pipeline(data_year=year, phases=phases, offline=offline, **kwargs)
+def run(
+    year: int = DATA_YEAR,
+    phases=None,
+    offline: bool = False,
+    return_summary: bool = False,
+    **kwargs,
+):
+    """
+    Ergonomic ArcGIS Pro Python Window entry point:
+        run_pipeline.run(year=2025)
+
+    Returns None by default so ArcGIS Pro's interactive Python Window does not
+    dump the full nested summary dict to the console (pass return_summary=True
+    if you want the dict returned).
+    """
+    res = run_pipeline(data_year=year, phases=phases, offline=offline, **kwargs)
+    return res if return_summary else None
 
 
 def _parse_args(argv=None):
