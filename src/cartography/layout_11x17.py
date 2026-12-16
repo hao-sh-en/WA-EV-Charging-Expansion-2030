@@ -107,7 +107,7 @@ def build_executive_layout_11x17(
     if is_current_pro and rebuild_map_frame:
         print("  [guard] Ignoring rebuild_map_frame=True inside live ArcGIS Pro session (Pitfall #8 safety).")
         rebuild_map_frame = False
-    print(f"\n[layout] Building 11\" x 17\" Executive Layout '{config.LAYOUT_EXECUTIVE}'...")
+    print(f"\n[layout] Building 11\" x 17\" Executive Layout '{config.LAYOUT_EXECUTIVE}'...", flush=True)
 
     maps = [m for m in aprx.listMaps() if m.name == config.MAP_EXECUTIVE]
     if not maps:
@@ -117,6 +117,7 @@ def build_executive_layout_11x17(
     if manifest is None:
         manifest = ProvenanceManifest.load_json() or ProvenanceManifest(requested_data_year=config.DEFAULT_DATA_YEAR)
 
+    print("  [layout 1/5] Reading live allocation statistics from GDB...", flush=True)
     stats = read_live_allocation_stats(gdb_path, manifest=manifest, q3_aadt=q3_aadt)
     p1_ports = stats["p1_isus_ports"] + stats["p1_sr_ports"]
     p1_sites = stats["p1_isus_sites"] + stats["p1_sr_sites"]
@@ -173,10 +174,13 @@ def build_executive_layout_11x17(
     )
 
     # Zone 2: Main Statewide Map Frame (NO inset map)
+    print("  [layout 2/5] Configuring map frame & cards...", flush=True)
     mx, my, mw, mh = config.Z_MAP
     if "Z2_Main_Map_Frame" in preserved:
         mf = [e for e in lyt.listElements("MAPFRAME_ELEMENT") if e.name == "Z2_Main_Map_Frame"][0]
-        mf.map = target_map
+        # Pitfall #8: never re-bind mf.map when already pointed at target_map (can deadlock an open Layout tab)
+        if getattr(mf, "map", None) is None or getattr(mf.map, "name", None) != target_map.name:
+            mf.map = target_map
     else:
         mf = lyt.createMapFrame(rect_polygon(mx, my, mw, mh), target_map, "Z2_Main_Map_Frame")
         xmin, ymin, xmax, ymax = config.WA_EXTENT_2927
@@ -192,31 +196,43 @@ def build_executive_layout_11x17(
             frame.borderSymbol.symbol.symbolLayers = [make_solid_stroke(config.C_MAP_BORDER, 0.85)]
             mf.setDefinition(mf_cim)
 
-        if "Z2_North_Arrow" not in preserved:
+        # Pitfall #8: avoid aprx.listStyleItems() if a Layout view is currently active in Pro GUI
+        active_is_layout = False
+        if is_current_pro:
             try:
-                na_items = aprx.listStyleItems("ArcGIS 2D", "NORTH_ARROW", "ArcGIS North 1") or aprx.listStyleItems("ArcGIS 2D", "NORTH_ARROW")
-                if na_items:
-                    na = lyt.createMapSurroundElement(arcpy.Point(mx + 0.35, my + 0.62), "NORTH_ARROW", mf, na_items[0], "Z2_North_Arrow")
-                    na.elementHeight = 0.42
-            except Exception as exc:
-                print(f"  [note] North Arrow skipped: {exc}")
+                av = getattr(aprx, "activeView", None)
+                active_is_layout = (av is not None and getattr(av, "map", None) is None)
+            except Exception:
+                active_is_layout = False
 
-        if "Z2_Scale_Bar" not in preserved:
-            try:
-                sb_items = aprx.listStyleItems("ArcGIS 2D", "SCALE_BAR", "Alternating Scale Bar 1") or aprx.listStyleItems("ArcGIS 2D", "SCALE_BAR")
-                if sb_items:
-                    sb = lyt.createMapSurroundElement(arcpy.Point(mx + 0.72, my + 0.36), "SCALE_BAR", mf, sb_items[0], "Z2_Scale_Bar")
-                    sb.elementWidth = 2.25
-                    try:
-                        sb_cim = sb.getDefinition(config.CIM_VERSION)
-                        sb_cim.divisions = 2
-                        sb_cim.subdivisions = 2
-                        sb_cim.division = 25.0
-                        sb.setDefinition(sb_cim)
-                    except Exception:
-                        pass
-            except Exception as exc:
-                print(f"  [note] Scale Bar skipped: {exc}")
+        if active_is_layout:
+            print("  [guard] Skipping listStyleItems (North Arrow/Scale Bar) while a Layout tab is active (Pitfall #8).", flush=True)
+        else:
+            if "Z2_North_Arrow" not in preserved:
+                try:
+                    na_items = aprx.listStyleItems("ArcGIS 2D", "NORTH_ARROW", "ArcGIS North 1") or aprx.listStyleItems("ArcGIS 2D", "NORTH_ARROW")
+                    if na_items:
+                        na = lyt.createMapSurroundElement(arcpy.Point(mx + 0.35, my + 0.62), "NORTH_ARROW", mf, na_items[0], "Z2_North_Arrow")
+                        na.elementHeight = 0.42
+                except Exception as exc:
+                    print(f"  [note] North Arrow skipped: {exc}")
+
+            if "Z2_Scale_Bar" not in preserved:
+                try:
+                    sb_items = aprx.listStyleItems("ArcGIS 2D", "SCALE_BAR", "Alternating Scale Bar 1") or aprx.listStyleItems("ArcGIS 2D", "SCALE_BAR")
+                    if sb_items:
+                        sb = lyt.createMapSurroundElement(arcpy.Point(mx + 0.72, my + 0.36), "SCALE_BAR", mf, sb_items[0], "Z2_Scale_Bar")
+                        sb.elementWidth = 2.25
+                        try:
+                            sb_cim = sb.getDefinition(config.CIM_VERSION)
+                            sb_cim.divisions = 2
+                            sb_cim.subdivisions = 2
+                            sb_cim.division = 25.0
+                            sb.setDefinition(sb_cim)
+                        except Exception:
+                            pass
+                except Exception as exc:
+                    print(f"  [note] Scale Bar skipped: {exc}")
 
     # Zone 3: Operational Definition of "Underserved" + Dynamic Provenance Credits
     bx, by, bw, bh = config.Z_BL
@@ -307,14 +323,32 @@ def build_executive_layout_11x17(
         caveats_body, size_pt=8.0, font_style="Regular", text_hex=config.C_BODY, line_spacing=0.8,
     )
 
+    print("  [layout 3/5] Saving project & exporting 300 DPI PDF...", flush=True)
     safe_save_aprx(aprx, is_current_pro=is_current_pro)
-    open_layout_view(lyt, is_current_pro=is_current_pro)
 
+    # Export PDF BEFORE opening/activating the Layout view in Pro UI so exportToPDF
+    # does not contend with the live UI redraw thread on the same Layout tab.
     pdf_out = None
     if export_pdf:
         config.EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
         pdf_out = str(config.EXECUTIVE_PDF_PATH)
         lyt.exportToPDF(pdf_out, resolution=300, image_quality="BEST", embed_fonts=True)
-        print(f"  [ok] Exported 300 DPI executive PDF: {pdf_out} ({time.perf_counter()-t0:.1f}s)")
+        print(f"  [layout 4/5] Exported 300 DPI executive PDF: {pdf_out} ({time.perf_counter()-t0:.1f}s)", flush=True)
+
+    print("  [layout 5/5] Opening layout tab in ArcGIS Pro...", flush=True)
+    open_layout_view(lyt, is_current_pro=is_current_pro)
 
     return {"layout_name": lyt.name, "pdf_path": pdf_out, "stats": stats}
+
+
+def refresh_executive_layout(export_pdf: bool = True, aprx_path: str = None):
+    """Quick single-step refresh for WA_EV_Expansion_2030_11x17 inside ArcGIS Pro's Python Window."""
+    from src.utils.project_bootstrap import open_or_bootstrap_project
+
+    aprx, gdb_path, is_current = open_or_bootstrap_project(aprx_path)
+    manifest = ProvenanceManifest.load_json() or ProvenanceManifest(requested_data_year=config.DEFAULT_DATA_YEAR)
+    res = build_executive_layout_11x17(
+        aprx, gdb_path, manifest=manifest, rebuild_map_frame=False, export_pdf=export_pdf, is_current_pro=is_current
+    )
+    print(f"[ok] Updated layout '{res['layout_name']}' -> {res['pdf_path']}")
+    return None

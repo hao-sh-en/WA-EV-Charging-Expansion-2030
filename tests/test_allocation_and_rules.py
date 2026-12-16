@@ -118,3 +118,39 @@ def test_run_pipeline_syntax_and_exec_repo_resolution(monkeypatch):
     exec(src[start:end], ns)
     assert ns["_resolve_repo_root"]() == REPO_ROOT.resolve()
 
+
+def test_wsdot_aadt_rainbow_partition_and_q3_chart(tmp_path):
+    from src.snapshots.p2_q3_chart import (
+        partition_wsdot_aadt_rainbow,
+        render_p2_q3_cutoff_chart,
+    )
+
+    # Confirm headless Matplotlib only (never matplotlib.pyplot per ArcGIS Pro Pitfall #7)
+    assert "matplotlib.pyplot" not in sys.modules
+
+    below, q3plus = partition_wsdot_aadt_rainbow(28000)
+    assert len(below) == 5 and len(q3plus) == 4
+    assert below[-1]["upper_incl"] == 27999
+    assert q3plus[0]["lower_incl"] == 28000
+    assert below[0]["hex"] == "#0000FF" and q3plus[-1]["hex"] == "#D90000"
+    assert all(not b["is_q3_plus"] for b in below)
+    assert all(q["is_q3_plus"] for q in q3plus)
+
+    # Verify rendering on a realistic skewed AADT sample produces valid PNGs
+    sample = [1200] * 30 + [4000] * 20 + [8000] * 25 + [15000] * 25 + [24000] * 15 + [35000] * 15 + [60000] * 12 + [110000] * 8 + [190000] * 5
+    out = render_p2_q3_cutoff_chart(
+        sample,
+        q3_aadt=28000,
+        data_year=2025,
+        standalone_png=str(tmp_path / "q3_full.png"),
+        standalone_pdf=str(tmp_path / "q3_full.pdf"),
+        panel_png=str(tmp_path / "q3_panel.png"),
+        eligible_clusters=61,
+        total_clusters=186,
+    )
+    assert Path(out["chart_png"]).stat().st_size > 10_000
+    assert Path(out["chart_pdf"]).stat().st_size > 5_000
+    assert Path(out["panel_png"]).stat().st_size > 10_000
+    assert "matplotlib.pyplot" not in sys.modules
+
+
