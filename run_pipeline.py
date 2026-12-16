@@ -129,6 +129,7 @@ def run_pipeline(
     export_pdf: bool = True,
     state_report: bool = False,
     live_ui: bool = True,
+    refresh_roads: bool = False,
 ) -> dict:
     """
     Execute the V2 pipeline.
@@ -187,7 +188,12 @@ def run_pipeline(
             gdb_path, data_year, manifest, offline=offline, save_fallback_year=save_fallback_year
         )
         ingest_pnw_roads(
-            gdb_path, data_year, manifest, offline=offline, save_fallback_year=save_fallback_year
+            gdb_path,
+            data_year,
+            manifest,
+            offline=offline,
+            save_fallback_year=save_fallback_year,
+            refresh_roads=refresh_roads,
         )
         manifest.save_json()
         manifest.write_to_gdb(gdb_path)
@@ -323,6 +329,10 @@ def _parse_args(argv=None):
         "--state-report", action="store_true",
         help="Run arcgis_pro_state_reporter snapshot after completion.",
     )
+    parser.add_argument(
+        "--refresh-roads", action="store_true",
+        help="Force live Overpass API query for PNW roads instead of fast-loading matching data/PNW_Roads/<YEAR>/ archive.",
+    )
     return parser.parse_args(argv)
 
 
@@ -341,4 +351,5 @@ if __name__ == "__main__":
             rebuild_map_frame=args.rebuild_map_frame,
             export_pdf=not args.no_pdf,
             state_report=args.state_report,
+            refresh_roads=args.refresh_roads,
         )

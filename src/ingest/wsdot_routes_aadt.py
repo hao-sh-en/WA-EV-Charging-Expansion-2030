@@ -51,10 +51,9 @@ def _to_float(val):
         return None
 
 
-def _paginated_rest_query(url, where="1=1", out_fields="*", return_geometry=True):
+def _paginated_rest_query(url, where="1=1", out_fields="*", return_geometry=True, max_allowable_offset=None):
     """Query an ArcGIS REST layer cleanly in OBJECTID chunks (WKID 2927)."""
     meta = http_post_json(url, {"f": "json"})
-    oid_field = meta.get("objectIdField") or "OBJECTID"
     max_rec = int(meta.get("maxRecordCount") or 1000)
     batch = min(max_rec, 800)
 
@@ -66,16 +65,16 @@ def _paginated_rest_query(url, where="1=1", out_fields="*", return_geometry=True
     feats = []
     for i in range(0, len(oids), batch):
         sub = oids[i : i + batch]
-        data = http_post_json(
-            url + "/query",
-            {
-                "objectIds": ",".join(str(x) for x in sub),
-                "outFields": out_fields,
-                "returnGeometry": "true" if return_geometry else "false",
-                "outSR": str(config.OUT_WKID),
-                "f": "json",
-            },
-        )
+        params = {
+            "objectIds": ",".join(str(x) for x in sub),
+            "outFields": out_fields,
+            "returnGeometry": "true" if return_geometry else "false",
+            "outSR": str(config.OUT_WKID),
+            "f": "json",
+        }
+        if max_allowable_offset is not None and return_geometry:
+            params["maxAllowableOffset"] = str(max_allowable_offset)
+        data = http_post_json(url + "/query", params)
         feats.extend(data.get("features") or [])
     return meta, feats
 
@@ -466,7 +465,10 @@ def ingest_wa_counties(
     if not offline:
         for url in [config.WA_COUNTIES_URL] + list(config.WA_COUNTIES_FALLBACK_URLS):
             try:
-                _meta, feats = _paginated_rest_query(url, where="1=1", out_fields="*", return_geometry=True)
+                # 25-ft generalization in WKID 2927 cuts DNR 1:24K shoreline pull from ~5 min to ~3 sec
+                _meta, feats = _paginated_rest_query(
+                    url, where="1=1", out_fields="*", return_geometry=True, max_allowable_offset=25
+                )
                 if not feats:
                     continue
                 recs = []
