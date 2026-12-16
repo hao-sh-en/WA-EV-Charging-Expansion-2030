@@ -27,6 +27,7 @@ from src.cartography.cim_helpers import (
     ensure_layer_from_gdb,
     ensure_light_gray_basemap,
     ensure_map,
+    ensure_unique_value_renderer,
     make_solid_fill,
     make_solid_stroke,
     mutate_point_marker_in_place,
@@ -181,11 +182,7 @@ def _style_secondary_highways(m, gdb_path):
     lyr.visible = True
     lyr.transparency = config.HWY_TRANSPARENCY
 
-    sym = lyr.symbology
-    sym.updateRenderer("UniqueValueRenderer")
-    sym.renderer.fields = ["RT_TYPEA"]
-    sym.renderer.useDefaultSymbol = False
-    lyr.symbology = sym
+    ensure_unique_value_renderer(lyr, "RT_TYPEA")
 
     cim = lyr.getDefinition(config.CIM_VERSION)
     cim.blendingMode = "Alpha"
@@ -208,11 +205,7 @@ def _style_p1_gaps(m, gdb_path):
     lyr.visible = True
     lyr.transparency = 0
 
-    sym = lyr.symbology
-    sym.updateRenderer("UniqueValueRenderer")
-    sym.renderer.fields = ["RT_TYPEA"]
-    sym.renderer.useDefaultSymbol = False
-    lyr.symbology = sym
+    ensure_unique_value_renderer(lyr, "RT_TYPEA")
 
     p1_spec = {
         "IS": ("U.S. Interstate (4 ports/site)", config.P1_IS_US_HEX, config.P1_IS_US_WIDTH, config.P1_IS_US_CASING_WIDTH),
@@ -244,11 +237,7 @@ def _style_p1_v2_stations(m, gdb_path):
     lyr.visible = True
     lyr.transparency = 0
 
-    sym = lyr.symbology
-    sym.updateRenderer("UniqueValueRenderer")
-    sym.renderer.fields = ["New_Ports"]
-    sym.renderer.useDefaultSymbol = False
-    lyr.symbology = sym
+    ensure_unique_value_renderer(lyr, "New_Ports")
 
     cim = lyr.getDefinition(config.CIM_VERSION)
     cim.blendingMode = "Alpha"
@@ -273,11 +262,7 @@ def _style_p2_upgrades(m, gdb_path):
     lyr.visible = True
     lyr.transparency = 0
 
-    sym = lyr.symbology
-    sym.updateRenderer("UniqueValueRenderer")
-    sym.renderer.fields = ["Upgrade_Ports"]
-    sym.renderer.useDefaultSymbol = False
-    lyr.symbology = sym
+    ensure_unique_value_renderer(lyr, "Upgrade_Ports")
 
     spec_by_val = {str(up): (lbl, hx, sz, sh) for up, lbl, hx, sz, sh in config.P2_SPECS}
     cim = lyr.getDefinition(config.CIM_VERSION)

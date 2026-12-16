@@ -197,6 +197,27 @@ def apply_v2_p1_station_marker_in_place(pt_sym, ports_per_site=4):
     )
 
 
+def ensure_unique_value_renderer(lyr, field_name: str):
+    """
+    Safely (re)build a schema-complete UniqueValueRenderer on `field_name`.
+
+    In ArcGIS Pro 3.7.3, calling sym.updateRenderer('UniqueValueRenderer') on a
+    layer that ALREADY has a CIM-mutated UniqueValueRenderer causes
+    `NameError: The attribute 'fields' is not supported on this instance of UniqueValueRenderer`.
+    Transitioning cleanly through SimpleRenderer first forces Pro to regenerate
+    fresh, writable UniqueValueRenderer classes matching current GDB values.
+    """
+    sym = lyr.symbology
+    if sym.renderer.type == "UniqueValueRenderer":
+        sym.updateRenderer("SimpleRenderer")
+        lyr.symbology = sym
+        sym = lyr.symbology
+    sym.updateRenderer("UniqueValueRenderer")
+    sym.renderer.fields = [field_name]
+    sym.renderer.useDefaultSymbol = False
+    lyr.symbology = sym
+
+
 def is_top_level_layer(lyr) -> bool:
     lname = getattr(lyr, "longName", None) or getattr(lyr, "name", "") or ""
     return "\\" not in lname

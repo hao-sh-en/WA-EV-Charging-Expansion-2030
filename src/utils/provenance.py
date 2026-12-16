@@ -40,13 +40,28 @@ class ProvenanceManifest:
     def record(self, rec: SourceRecord):
         self.sources[rec.source_key] = rec
 
+    def any_year_fallback(self) -> bool:
+        return any(s.actual_year != s.requested_year for s in self.sources.values())
+
     def any_fallback(self) -> bool:
         return any(s.fell_back for s in self.sources.values())
 
+    def is_cached_mode(self) -> bool:
+        if not self.sources:
+            return False
+        non_afdc = [s for k, s in self.sources.items() if k != "afdc"]
+        return bool(non_afdc) and all(s.mode == "local_archive" for s in non_afdc)
+
     def fallback_notes(self) -> List[str]:
+        cached_all = self.is_cached_mode()
         notes = []
         for s in self.sources.values():
             if not s.fell_back:
+                continue
+            if cached_all:
+                # In intentional cached-data mode, only list sources whose vintage differs from target year
+                if s.actual_year != s.requested_year:
+                    notes.append(f"{s.display_name}: {s.vintage_label or s.actual_year}")
                 continue
             if s.mode == "local_archive":
                 notes.append(f"{s.display_name}: bundled {s.vintage_label or s.actual_year} archive")
@@ -63,15 +78,17 @@ class ProvenanceManifest:
 
     def format_sources_strip(self) -> str:
         """Build the dynamic bottom-left Z3_Sources_Credits citation line."""
+        cached_all = self.is_cached_mode()
+
         def _lbl(key, default_name):
             rec = self.sources.get(key)
             if not rec:
                 return f"{default_name} ({self.requested_data_year})"
             v = rec.vintage_label or str(rec.actual_year)
-            if rec.fell_back and rec.mode == "local_archive":
-                return f"{default_name} ({v} archive)"
-            if rec.fell_back:
+            if rec.actual_year != rec.requested_year:
                 return f"{default_name} ({v}*)"
+            if (not cached_all) and rec.fell_back and rec.mode == "local_archive":
+                return f"{default_name} ({v} archive)"
             return f"{default_name} ({v})"
 
         parts = [
@@ -89,7 +106,9 @@ class ProvenanceManifest:
             + " | NAD 1983 HARN WA StatePlane S. (WKID 2927)"
             + f" | Target: {self.requested_data_year}"
         )
-        if self.any_fallback():
+        if cached_all:
+            line += " (cached; *yr fallback)" if self.any_year_fallback() else " (cached)"
+        elif self.any_fallback():
             line += " (*fallback)"
         line += " | WA Governor / WSDOT · AI Assistance: Google Gemini 4 Neon"
         return line
@@ -97,6 +116,16 @@ class ProvenanceManifest:
     def format_fallback_caveat(self) -> str:
         """Return a concise caveat bullet summarizing any year/offline fallbacks."""
         notes = self.fallback_notes()
+        if self.is_cached_mode():
+            if not notes:
+                return (
+                    f"• Cached Data Snapshot ({self.requested_data_year}): Loaded from bundled repo "
+                    f"data/{self.requested_data_year}/ archives (live API pull disabled)."
+                )
+            return (
+                f"• Cached Data Snapshot (Target {self.requested_data_year}): Loaded from bundled repo archives "
+                f"(live pull disabled); vintage adjustments — {'; '.join(notes)}."
+            )
         if not notes:
             return (
                 f"• Data Vintage ({self.requested_data_year}): All live sources resolved to "
@@ -143,47 +172,48 @@ class ProvenanceManifest:
         return m
 
     def write_to_gdb(self, gdb_path: str):
-        """Persist provenance records into V2_Data_Provenance GDB table."""
+        """Persist provenance records into V2_Data_Provenance GDB table (memory-staged, addOutputsToMap=False)."""
         import arcpy
-        from src.utils.project_bootstrap import cleanup_memory, save_memory_to_gdb
+        from src.utils.project_bootstrap import cleanup_memory, headless_gp_env, save_memory_to_gdb
 
-        mem_tbl = r"memory\V2_Data_Provenance_tmp"
-        cleanup_memory([mem_tbl])
-        arcpy.management.CreateTable("memory", "V2_Data_Provenance_tmp")
-        fields = [
-            ("Source_Key", "TEXT", 40),
-            ("Display_Name", "TEXT", 80),
-            ("Requested_Year", "LONG", None),
-            ("Actual_Year", "LONG", None),
-            ("Mode", "TEXT", 30),
-            ("Fell_Back", "SHORT", None),
-            ("Record_Count", "LONG", None),
-            ("Vintage_Label", "TEXT", 80),
-            ("Location", "TEXT", 255),
-            ("Note", "TEXT", 255),
-        ]
-        for fname, ftype, flen in fields:
-            if flen:
-                arcpy.management.AddField(mem_tbl, fname, ftype, field_length=flen)
-            else:
-                arcpy.management.AddField(mem_tbl, fname, ftype)
+        with headless_gp_env(gdb_path):
+            mem_tbl = r"memory\V2_Data_Provenance_tmp"
+            cleanup_memory([mem_tbl])
+            arcpy.management.CreateTable("memory", "V2_Data_Provenance_tmp")
+            fields = [
+                ("Source_Key", "TEXT", 40),
+                ("Display_Name", "TEXT", 80),
+                ("Requested_Year", "LONG", None),
+                ("Actual_Year", "LONG", None),
+                ("Mode", "TEXT", 30),
+                ("Fell_Back", "SHORT", None),
+                ("Record_Count", "LONG", None),
+                ("Vintage_Label", "TEXT", 80),
+                ("Location", "TEXT", 255),
+                ("Note", "TEXT", 255),
+            ]
+            for fname, ftype, flen in fields:
+                if flen:
+                    arcpy.management.AddField(mem_tbl, fname, ftype, field_length=flen)
+                else:
+                    arcpy.management.AddField(mem_tbl, fname, ftype)
 
-        with arcpy.da.InsertCursor(mem_tbl, [f[0] for f in fields]) as cur:
-            for rec in self.sources.values():
-                cur.insertRow([
-                    rec.source_key[:40],
-                    rec.display_name[:80],
-                    int(rec.requested_year),
-                    int(rec.actual_year),
-                    rec.mode[:30],
-                    1 if rec.fell_back else 0,
-                    int(rec.record_count),
-                    (rec.vintage_label or str(rec.actual_year))[:80],
-                    rec.location[:255],
-                    rec.note[:255],
-                ])
-        save_memory_to_gdb(mem_tbl, gdb_path, config.TBL_PROVENANCE, is_table=True)
-        cleanup_memory([mem_tbl])
+            with arcpy.da.InsertCursor(mem_tbl, [f[0] for f in fields]) as cur:
+                for rec in self.sources.values():
+                    cur.insertRow([
+                        rec.source_key[:40],
+                        rec.display_name[:80],
+                        int(rec.requested_year),
+                        int(rec.actual_year),
+                        rec.mode[:30],
+                        1 if rec.fell_back else 0,
+                        int(rec.record_count),
+                        (rec.vintage_label or str(rec.actual_year))[:80],
+                        rec.location[:255],
+                        rec.note[:255],
+                    ])
+            save_memory_to_gdb(mem_tbl, gdb_path, config.TBL_PROVENANCE, is_table=True)
+            cleanup_memory([mem_tbl])
 
 
 def find_local_archive_dir(

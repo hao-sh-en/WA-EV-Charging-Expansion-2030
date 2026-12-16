@@ -73,6 +73,21 @@ def test_provenance_fallback_formatting():
     assert "prior-year fallback from 2026" in caveat
 
 
+def test_provenance_cached_mode_formatting():
+    m = ProvenanceManifest(requested_data_year=2025, baseline_wa_public_ports=7148, expansion_target_ports=715)
+    m.record(SourceRecord("afdc", "DOE AFDC", 2025, 2025, "live", False, 6379, "2025"))
+    m.record(SourceRecord("wsdot_aadt", "WSDOT AADT", 2025, 2025, "local_archive", True, 3886, "2025"))
+    m.record(SourceRecord("acs_b25032", "ACS 5-Yr B25032", 2025, 2022, "local_archive", True, 1772, "2018–2022"))
+    assert m.is_cached_mode() is True
+    strip = m.format_sources_strip()
+    caveat = m.format_fallback_caveat()
+    assert "WSDOT AADT (2025)" in strip
+    assert "Census ACS 5-Yr B25032 (2018–2022*)" in strip
+    assert "(cached; *yr fallback)" in strip
+    assert "Cached Data Snapshot" in caveat
+    assert "WSDOT AADT" not in caveat
+
+
 def test_county_normalization():
     assert norm_county_name("Grays Harbor County") == "Grays Harbor"
     assert norm_county_name(None, "53033") == "King"

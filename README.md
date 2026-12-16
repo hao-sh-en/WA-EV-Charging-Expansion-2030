@@ -45,24 +45,27 @@ As `run_pipeline.py` progresses, it builds and opens each map tab automatically 
 
 ### Useful Python Window Options
 ```python
-# Target another year (automatically falls back to the latest available prior year and notes it on the layout):
-run_pipeline.run(year=2026)
+# Default (USE_CACHED_DATA = True): fast local run using bundled data/2025/ archives (no live network calls):
+run_pipeline.run()
 
-# Run 100% offline using the bundled data/<SOURCE>/2025/ archives:
-run_pipeline.run(year=2025, offline=True)
+# Pull fresh live keyless public APIs (automatically falls back to prior year / archive if unavailable):
+run_pipeline.run(year=2025, offline=False)
+
+# Target another year (falls back cleanly to latest available prior year and notes it on the layout):
+run_pipeline.run(year=2026, offline=False)
 
 # Re-run specific phases only (safe to re-run while Map/Layout tabs are open in Pro):
 run_pipeline.run(phases=["p1", "p2", "p3", "symbology", "layout", "frames"])
 
 # Refresh the bundled 2025 fallback archive snapshots from live keyless sources:
-run_pipeline.run(phases=["ingest"], save_fallback_year=2025)
+run_pipeline.run(phases=["ingest"], offline=False, save_fallback_year=2025)
 ```
 
 ### Optional Headless CLI Mode
 You can also run the pipeline outside ArcGIS Pro's GUI (make sure the target `.aprx` is closed in ArcGIS Pro so it can save in-place):
 ```powershell
-& "C:\Program Files\ArcGIS\Pro\bin\Python\envs\arcgispro-py3\python.exe" run_pipeline.py --year 2025
-& "C:\Program Files\ArcGIS\Pro\bin\Python\envs\arcgispro-py3\python.exe" run_pipeline.py --offline
+& "C:\Program Files\ArcGIS\Pro\bin\Python\envs\arcgispro-py3\python.exe" run_pipeline.py --year 2025         # cached archives (default)
+& "C:\Program Files\ArcGIS\Pro\bin\Python\envs\arcgispro-py3\python.exe" run_pipeline.py --year 2025 --live  # live API pulls
 ```
 
 ## Bundled 2025 Fallback Archive (`data/<SOURCE>/2025/`)

@@ -15,6 +15,7 @@ from pathlib import Path
 # =============================================================================
 PROJECT_NAME = "WA-EV-Charging-Expansion-2030"
 DEFAULT_DATA_YEAR = 2025
+DEFAULT_USE_CACHED_DATA = True  # Default: load bundled data/<SOURCE>/<YEAR>/ archives (no live API pulls)
 OUT_WKID = 2927  # NAD_1983_HARN_StatePlane_Washington_South_FIPS_4602_Feet
 WGS84_WKID = 4326
 CIM_VERSION = "V3"
@@ -157,6 +158,7 @@ FC_P1_SA_30MI_POLY = "P1_SA_30mi_Poly"
 FC_P1_SA_30MI_LINES = "P1_SA_30mi_Lines"
 FC_P1_SA_15MI_POLY = "P1_SA_15mi_Poly"
 FC_P1_SA_15MI_LINES = "P1_SA_15mi_Lines"
+FC_P1_NEW_SA_30MI_POLY = "P1_New_SA_30mi_Poly"
 FC_P1_GAPS_30MI = "P1_Gaps_30mi_Net"
 FC_P1_GAPS_15MI = "P1_Gaps_15mi_Net"
 FC_P1_NEW_STATIONS = "P1_New_Stations_V2"
