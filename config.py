@@ -2,7 +2,7 @@
 """
 config.py — Single Source of Truth for WA EV Charging Expansion 2030 (V2).
 
-Defines global defaults (DATA_YEAR=2025, WKID=2927), keyless data endpoints,
+Defines global defaults (DATA_YEAR=2026, WKID=2927), keyless data endpoints,
 versioned local fallback paths under data/<SOURCE>/<YEAR>/, analytical model
 parameters, canonical GDB layer names, locked cartographic palette, and
 11" x 17" layout geometry.
@@ -14,7 +14,7 @@ from pathlib import Path
 # Core Project & Global Year Defaults
 # =============================================================================
 PROJECT_NAME = "WA-EV-Charging-Expansion-2030"
-DEFAULT_DATA_YEAR = 2025
+DEFAULT_DATA_YEAR = 2026
 DEFAULT_USE_CACHED_DATA = True  # Default: load bundled data/<SOURCE>/<YEAR>/ archives (no live API pulls)
 OUT_WKID = 2927  # NAD_1983_HARN_StatePlane_Washington_South_FIPS_4602_Feet
 WGS84_WKID = 4326

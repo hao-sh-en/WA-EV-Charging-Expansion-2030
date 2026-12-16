@@ -210,31 +210,31 @@ def build_executive_layout_11x17(
         (
             "P1", config.C_P1,
             f"Priority 1 · Corridor Coverage ({p1_ports:,} Ports)",
-            f"Active WSDOT State Routes >{config.P1_PRIMARY_DRIVE_MI:.0f} driving mi from any open-to-all DCFC "
-            f"(Network Analyst Service Area, incl. OR/ID/BC & open Tesla). Sited at 4/site on IS/US & 2/site on SR ({p1_sites} sites).",
+            f"Active WSDOT routes >{config.P1_PRIMARY_DRIVE_MI:.0f} driving mi from open-to-all DCFC "
+            f"(Network Analyst SA, incl. OR/ID/BC & open Tesla); 4/site IS/US, 2/site SR ({p1_sites} sites).",
         ),
         (
             "P2", config.C_P2,
             f"Priority 2 · Congestion Relief ({p2_ports:,} Ports)",
-            f"1-mi highway DCFC clusters (non-Tesla + open Tesla) with ≤{config.P2_ELIGIBLE_MAX_PORTS} existing ports "
-            f"and {aadt_yr} mainline AADT ≥{q3_val:,} (Statewide Q3), upgraded to {config.P2_TARGET_UPGRADE_PORTS}-port hubs ({p2_clusters} clusters).",
+            f"1-mi highway DCFC clusters (non-Tesla + open Tesla) with ≤{config.P2_ELIGIBLE_MAX_PORTS} ports "
+            f"and {aadt_yr} mainline AADT ≥{q3_val:,} (Q3), upgraded to {config.P2_TARGET_UPGRADE_PORTS}-port hubs ({p2_clusters} clusters).",
         ),
         (
             "P3", config.C_P3,
             f"Priority 3 · Multifamily L2 Access ({p3_ports:,} Ports)",
-            "ACS B25032 5+ unit renter households >400 m (~5-min walk) from public L2, anchored to WaTech "
-            "DOR Code 13 apartment footprints. Remaining ports allocated proportionally via Hamilton method.",
+            "ACS B25032 5+ unit renters >400 m (~5-min walk) from public L2, anchored to WaTech "
+            "Code 13 apartments; remaining ports allocated via Hamilton method.",
         ),
     ]
 
     pad_x, col_gap = 0.16, 0.16
     col_w = (bw - 2 * pad_x - 2 * col_gap) / 3.0
-    col_y, col_h = by + 0.44, 0.94
+    col_y, col_h = by + 0.50, 0.94
 
     _add_text(
-        aprx, lyt, "Z3_Section_Header", bx + pad_x, by + bh - 0.28, bw - 2 * pad_x, 0.20,
+        aprx, lyt, "Z3_Section_Header", bx + pad_x, by + bh - 0.26, bw - 2 * pad_x, 0.21,
         'OPERATIONAL DEFINITION OF "UNDERSERVED" ACROSS THE THREE PRIORITY TIERS',
-        size_pt=9.5, font_style="Bold", text_hex=config.C_INK,
+        size_pt=10.0, font_style="Bold", text_hex=config.C_INK,
     )
     for idx, (tag, col_hex, heading, body) in enumerate(cols):
         cx = bx + pad_x + idx * (col_w + col_gap)
@@ -242,13 +242,13 @@ def build_executive_layout_11x17(
         _add_text(aprx, lyt, f"Z3_Head_{tag}", cx + 0.11, col_y + col_h - 0.19, col_w - 0.12, 0.19,
                   heading, size_pt=9.0, font_style="Bold", text_hex=col_hex)
         _add_text(aprx, lyt, f"Z3_Body_{tag}", cx + 0.11, col_y, col_w - 0.12, col_h - 0.20,
-                  body, size_pt=8.2, font_style="Regular", text_hex=config.C_BODY)
+                  body, size_pt=9.0, font_style="Regular", text_hex=config.C_BODY)
 
-    _add_line(aprx, lyt, "Z3_Credits_Divider", bx + pad_x, by + 0.37, bx + bw - pad_x, by + 0.37, stroke_hex=config.C_BORDER, width_pt=0.65)
+    _add_line(aprx, lyt, "Z3_Credits_Divider", bx + pad_x, by + 0.45, bx + bw - pad_x, by + 0.45, stroke_hex=config.C_BORDER, width_pt=0.65)
     _add_text(
-        aprx, lyt, "Z3_Sources_Credits", bx + pad_x, by + 0.02, bw - 2 * pad_x, 0.33,
+        aprx, lyt, "Z3_Sources_Credits", bx + pad_x, by + 0.03, bw - 2 * pad_x, 0.40,
         manifest.format_sources_strip(),
-        size_pt=8.0, font_style="Regular", text_hex=config.C_MUTED,
+        size_pt=9.0, font_style="Regular", text_hex=config.C_MUTED,
     )
 
     # Zone 4: Integrated Budget Stack & Map Legend Picture (reuse in-place if present)
@@ -274,32 +274,33 @@ def build_executive_layout_11x17(
     except Exception:
         pass
 
-    # Zone 5: Executive Caveats & Implementation Notes (8.0–8.5 pt, zero [OVERFLOW!])
+    # Zone 5: Executive Caveats & Implementation Notes (10 pt title, 9 pt body, zero [OVERFLOW!])
     cx, cy, cw, ch = config.Z_BR
     _add_rect(aprx, lyt, "Z5_Caveats_Card", cx, cy, cw, ch, fill_hex=config.C_CAVEAT_BG, outline_hex=config.C_P2, outline_width=0.90)
     _add_rect(aprx, lyt, "Z5_Caveats_Accent", cx, cy + ch - 0.055, cw, 0.055, fill_hex=config.C_P2, outline_hex=None, outline_width=0)
     pad = 0.14
     _add_text(
-        aprx, lyt, "Z5_Caveats_Header", cx + pad, cy + ch - 0.30, cw - 2 * pad, 0.20,
+        aprx, lyt, "Z5_Caveats_Header", cx + pad, cy + ch - 0.30, cw - 2 * pad, 0.22,
         "EXECUTIVE CAVEATS & IMPLEMENTATION NOTES",
-        size_pt=9.5, font_style="Bold", text_hex=config.C_INK,
+        size_pt=10.0, font_style="Bold", text_hex=config.C_INK,
     )
 
     caveats_body = (
-        f"• Road-Network Siting & Utility Grid: Priority 1 uses local Network Analyst {config.P1_PRIMARY_DRIVE_MI:.0f}-mi driving "
-        "Service Areas and Minimize-Facilities siting (15-mi ring saved for comparison); exact interchange buildout still requires utility transformer screening.\n"
-        f"• Ports ≠ Dollars: DC Fast stalls (Priority 1 + 2 = {dcfc_ports:,} ports, {dcfc_pct:.1f}%) carry substantially higher "
-        f"civil and electrical costs per port than Level 2 grants (Priority 3 = {p3_ports:,} ports, {l2_pct:.1f}%).\n"
-        "• Public Access & Statutory Scope: Excludes private, dealership, and non-open Tesla sites; excludes condos "
-        "(DOR Code 14, RCW 64.90.513) and hotels (Code 16, rural resort parcel-area bias).\n"
-        "• Funding Coordination & Rural Note: Coordinate awards with WSDOT NEVI and WA Commerce WAEVCP. "
-        f"{stats['p3_zero_counties']} low-renter rural counties receive 0 Priority 3 L2 ports ({stats['p3_zero_uns_pct']:.2f}% of unserved renters) "
-        "and are served via Priority 1 corridor grants.\n"
+        f"• Road-Network Siting & Code: P1 uses Network Analyst {config.P1_PRIMARY_DRIVE_MI:.0f}-mi SA and "
+        "Minimize-Facilities siting (15-mi ring archived); interchanges need utility screening. "
+        "Repo: https://github.com/hao-sh-en/WA-EV-Charging-Expansion-2030\n"
+        f"• Ports ≠ Dollars: DC Fast (P1+P2 = {dcfc_ports:,}, {dcfc_pct:.1f}%) carries far higher "
+        f"civil/electrical cost per port than L2 grants (P3 = {p3_ports:,}, {l2_pct:.1f}%).\n"
+        "• Scope: Excludes private, dealer, and non-open Tesla sites; excludes condos "
+        "(Code 14, RCW 64.90.513) and hotels (Code 16, resort area bias).\n"
+        "• Funding & Rural: Coordinate with WSDOT NEVI and WA WAEVCP. "
+        f"{stats['p3_zero_counties']} rural counties get 0 P3 L2 ({stats['p3_zero_uns_pct']:.2f}% of unserved renters) "
+        "and are served via P1 corridor grants.\n"
         + manifest.format_fallback_caveat()
-    )
+    ).replace("&", "&amp;")
     _add_text(
-        aprx, lyt, "Z5_Caveats_Body", cx + pad, cy + 0.08, cw - 2 * pad, ch - 0.40,
-        caveats_body, size_pt=8.0, font_style="Regular", text_hex=config.C_BODY, line_spacing=0.8,
+        aprx, lyt, "Z5_Caveats_Body", cx + pad, cy + 0.05, cw - 2 * pad, ch - 0.37,
+        caveats_body, size_pt=9.0, font_style="Regular", text_hex=config.C_BODY, line_spacing=0.15,
     )
 
     print("  [layout 3/5] Saving project & exporting 300 DPI PDF...", flush=True)

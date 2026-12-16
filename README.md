@@ -25,11 +25,11 @@ import sys
 sys.path.insert(0, r"C:\path\to\WA-EV-Charging-Expansion-2030")
 import run_pipeline
 
-# Run the full pipeline (default DATA_YEAR = 2025) and watch maps appear live in Pro:
+# Run the full pipeline (default DATA_YEAR = 2026, offline cached archives) and watch maps appear live in Pro:
 run_pipeline.run()
 ```
 
-Or run directly as a one-liner (uses the `DATA_YEAR = 2025` global at the top of `run_pipeline.py`):
+Or run directly as a one-liner (uses the `DATA_YEAR = 2026` global at the top of `run_pipeline.py`):
 ```python
 exec(open(r"C:\path\to\WA-EV-Charging-Expansion-2030\run_pipeline.py", encoding="utf-8").read())
 ```
@@ -45,40 +45,41 @@ As `run_pipeline.py` progresses, it builds and opens each map tab automatically 
 
 ### Useful Python Window Options
 ```python
-# Default (USE_CACHED_DATA = True): fast local run using bundled data/2025/ archives (no live network calls):
+# Default (DATA_YEAR = 2026, USE_CACHED_DATA = True): fast local run using bundled 2026 archives (with 2025 fallback where 2026 is not yet published):
 run_pipeline.run()
 
-# Pull fresh live keyless public APIs (automatically falls back to prior year / archive if unavailable):
-run_pipeline.run(year=2025, offline=False)
+# Reproduce the preserved 2025 baseline from bundled data/*/2025/ archives:
+run_pipeline.run(year=2025, offline=True)
 
-# Target another year (falls back cleanly to latest available prior year and notes it on the layout):
+# Pull fresh live keyless public APIs (automatically falls back to prior year / archive if unavailable):
 run_pipeline.run(year=2026, offline=False)
 
 # Re-run specific phases only (safe to re-run while Map/Layout tabs are open in Pro):
 run_pipeline.run(phases=["p1", "p2", "p3", "symbology", "layout", "frames"])
 
-# Refresh the bundled 2025 fallback archive snapshots from live keyless sources:
-run_pipeline.run(phases=["ingest"], offline=False, save_fallback_year=2025)
+# Refresh the bundled fallback archive snapshots from live keyless sources:
+run_pipeline.run(phases=["ingest"], offline=False, save_fallback_year=2026)
 ```
 
 ### Optional Headless CLI Mode
 You can also run the pipeline outside ArcGIS Pro's GUI (make sure the target `.aprx` is closed in ArcGIS Pro so it can save in-place):
 ```powershell
-& "C:\Program Files\ArcGIS\Pro\bin\Python\envs\arcgispro-py3\python.exe" run_pipeline.py --year 2025         # cached archives (default)
-& "C:\Program Files\ArcGIS\Pro\bin\Python\envs\arcgispro-py3\python.exe" run_pipeline.py --year 2025 --live  # live API pulls
+& "C:\Program Files\ArcGIS\Pro\bin\Python\envs\arcgispro-py3\python.exe" run_pipeline.py --year 2026         # cached archives (default)
+& "C:\Program Files\ArcGIS\Pro\bin\Python\envs\arcgispro-py3\python.exe" run_pipeline.py --year 2025         # 2025 archived baseline
+& "C:\Program Files\ArcGIS\Pro\bin\Python\envs\arcgispro-py3\python.exe" run_pipeline.py --year 2026 --live  # live API pulls
 ```
 
-## Bundled 2025 Fallback Archive (`data/<SOURCE>/2025/`)
+## Bundled Offline Archives (`data/<SOURCE>/<YEAR>/`)
 
-Every dataset follows a 3-tier resolution order (`live target year` → `live latest prior year` → `data/<SOURCE>/<YEAR>/`), and any prior-year or archive fallback is automatically recorded in `V2_Data_Provenance` and cited on the final layout:
-- `data/AFDC/2025/` — Bundled 2025 PNW DOE AFDC CSV snapshot (primary AFDC source; zero API key required)
-- `data/supercharge/2025/` — Bundled `supercharge.info` PNW fallback
-- `data/WSDOT_SR/2025/` — Bundled WSDOT State Routes 1:500K fallback
-- `data/WSDOT_AADT/2025/` — Bundled WSDOT AADT Traffic Counts fallback
-- `data/WA_Counties/2025/` — Bundled WA DNR 39-county boundaries fallback
-- `data/WaTech_Parcels/2025/` — Bundled WaTech DOR Code 13/16 parcel footprints fallback
-- `data/ACS_B25032/2025/` — Bundled ACS 5-Year `B25032` WA tracts fallback
-- `data/PNW_Roads/2025/` — Bundled PNW drivable highway network fallback for Network Analyst
+Every dataset follows a 3-tier resolution order (`target year` → `latest prior year` → `data/<SOURCE>/<YEAR>/`), and any prior-year vintage adjustment is automatically recorded in `V2_Data_Provenance` and cited on the final layout:
+- `data/AFDC/2026/` & `data/AFDC/2025/` — Bundled PNW DOE AFDC CSV snapshots (2026 default; 2025 preserved; zero API key required)
+- `data/supercharge/2026/` & `data/supercharge/2025/` — Bundled `supercharge.info` PNW snapshots
+- `data/WSDOT_SR/2025/` — Bundled WSDOT State Routes 1:500K (latest official `20251231`)
+- `data/WSDOT_AADT/2025/` — Bundled WSDOT AADT Traffic Counts (latest official `ReportingYear = 2025`)
+- `data/WA_Counties/2025/` — Bundled WA DNR 39-county boundaries
+- `data/WaTech_Parcels/2025/` — Bundled WaTech Current_Parcels DOR Code 13/16 footprints (2026 snapshot)
+- `data/ACS_B25032/2025/` — Bundled ACS 5-Year `B25032` WA tracts (`2018–2022`)
+- `data/PNW_Roads/2025/` — Bundled hybrid OSM + WSDOT PNW drivable highway network for Network Analyst
 
 ## Running Tests
 
