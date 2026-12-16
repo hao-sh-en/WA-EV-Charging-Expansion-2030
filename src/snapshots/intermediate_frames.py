@@ -16,6 +16,7 @@ import time
 import arcpy
 
 import config
+from src.analysis.p1_network_coverage import compute_new_stations_service_area
 from src.cartography.cim_helpers import (
     apply_v2_p1_station_marker_in_place,
     ensure_layer_from_gdb,
@@ -169,8 +170,23 @@ def _export_methodology_plate(aprx, m, plate_layout_name, title, subtitle, capti
     return {"map": m.name, "layout": lyt.name, "png": png_path, "pdf": pdf_path}
 
 
-def build_p1_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest, is_current_pro: bool = False) -> dict:
-    """Map_Method_P1_NetworkRange: 30-mi/15-mi driving Service Area subtraction -> gaps & V2 siting."""
+def build_p1_methodology_map(
+    aprx,
+    gdb_path: str,
+    manifest: ProvenanceManifest,
+    is_current_pro: bool = False,
+    recompute_new_sa: bool = False,
+) -> dict:
+    """
+    Map_Method_P1_NetworkRange:
+      - Existing open-to-all PNW DCFC 30-mi coverage in cool blue (15-mi dashed blue contour)
+      - Newly sited V2 stations' 30-mi coverage in teal-green (showing expanded gap coverage)
+      - Uncovered gaps in Crimson-Berry + sited V2 Two-Tone Moss station markers
+    """
+    new_sa_path = os.path.join(str(gdb_path), config.FC_P1_NEW_SA_30MI_POLY)
+    if recompute_new_sa or not arcpy.Exists(new_sa_path):
+        compute_new_stations_service_area(gdb_path)
+
     m = ensure_map(aprx, config.MAP_METHOD_P1)
     ensure_light_gray_basemap(m, transparency=45)
 
@@ -180,11 +196,16 @@ def build_p1_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest, 
     lyr_hwy = ensure_layer_from_gdb(m, gdb_path, config.FC_WSDOT_SR_ACTIVE)
     _style_muted_highways(lyr_hwy)
 
+    # Existing DCFC 30-mi & 15-mi coverage polygons -> Cool Blue (clearly distinct from green new coverage)
     lyr_sa30 = ensure_layer_from_gdb(m, gdb_path, config.FC_P1_SA_30MI_POLY)
-    _style_simple_polygon(lyr_sa30, "#0D9488", 22, "#0F766E", 0.80)
+    _style_simple_polygon(lyr_sa30, "#3B82F6", 18, "#1D4ED8", 0.75)
 
     lyr_sa15 = ensure_layer_from_gdb(m, gdb_path, config.FC_P1_SA_15MI_POLY)
-    _style_simple_polygon(lyr_sa15, None, 0, "#0F766E", 0.90, dash_template=[4.0, 3.0])
+    _style_simple_polygon(lyr_sa15, None, 0, "#1E40AF", 0.85, dash_template=[4.0, 3.0])
+
+    # New V2 station 30-mi coverage polygons -> Current Teal-Green (shows newly gained coverage over gaps)
+    lyr_new_sa30 = ensure_layer_from_gdb(m, gdb_path, config.FC_P1_NEW_SA_30MI_POLY)
+    _style_simple_polygon(lyr_new_sa30, "#0D9488", 28, "#0F766E", 0.90)
 
     lyr_dcfc = ensure_layer_from_gdb(m, gdb_path, config.FC_DCFC_OPENALL_PNW)
     _style_simple_point(lyr_dcfc, "circle", 4.0, "#1E293B", "#FFFFFF", outline_w=0.45)
@@ -230,6 +251,7 @@ def build_p1_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest, 
         config.FC_P1_NEW_STATIONS,
         config.FC_P1_GAPS_30MI,
         config.FC_DCFC_OPENALL_PNW,
+        config.FC_P1_NEW_SA_30MI_POLY,
         config.FC_P1_SA_15MI_POLY,
         config.FC_P1_SA_30MI_POLY,
         config.FC_WSDOT_SR_ACTIVE,
@@ -240,16 +262,32 @@ def build_p1_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest, 
     res = _export_methodology_plate(
         aprx, m,
         "Plate_Method_P1_NetworkRange",
-        f"Methodology Plate 1: Priority 1 Road-Network Service Area & Gap Extraction ({manifest.requested_data_year})",
-        "Local ArcGIS Network Analyst 30-mi driving Service Areas subtracted from WSDOT State Routes + Minimize-Facilities station siting",
-        "Key: Dark slate dots = existing open-to-all PNW DCFC (incl. OR/ID/BC & open Tesla) | Shaded teal zone = 30-mi on-road driving Service Area "
-        "(dashed contour = 15-mi comparison ring) | Crimson-berry lines = subtracted highway gaps >30 driving mi | "
-        "Jade-Moss Diamonds (4-port IS/US) & Moss Crosses (2-port SR) = Network Analyst Minimize-Facilities sites.",
+        f"Methodology Plate 1: Priority 1 Road-Network Service Area & Gap Coverage Expansion ({manifest.requested_data_year})",
+        "Existing 30-mi DCFC coverage (blue) subtracted from WSDOT highways + new 30-mi coverage (teal-green) from Minimize-Facilities sites",
+        "Key: Dark slate dots = existing open-to-all PNW DCFC | Shaded blue zone = existing 30-mi driving Service Area (dashed blue = 15-mi ring) | "
+        "Crimson-berry lines = uncovered highway gaps >30 driving mi | Shaded teal-green zone = added 30-mi driving coverage from new V2 stations "
+        "(Jade-Moss Diamonds = 4-port IS/US; Moss Crosses = 2-port SR).",
         "Method_Plate_P1_NetworkRange",
         is_current_pro=is_current_pro,
     )
     safe_save_aprx(aprx, is_current_pro=is_current_pro)
     return res
+
+
+def refresh_p1_method_map(recompute_new_sa: bool = True, aprx_path: str = None):
+    """
+    Quick single-map refresh for Map_Method_P1_NetworkRange (designed for
+    ArcGIS Pro's Python Window without running the full pipeline).
+    """
+    from src.utils.project_bootstrap import open_or_bootstrap_project
+
+    aprx, gdb_path, is_current = open_or_bootstrap_project(aprx_path)
+    manifest = ProvenanceManifest.load_json() or ProvenanceManifest(requested_data_year=config.DEFAULT_DATA_YEAR)
+    res = build_p1_methodology_map(
+        aprx, gdb_path, manifest, is_current_pro=is_current, recompute_new_sa=recompute_new_sa
+    )
+    print(f"[ok] Updated '{res['map']}' and exported plate: {res['png']}")
+    return None
 
 
 def build_p2_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest, q3_aadt: int, is_current_pro: bool = False) -> dict:

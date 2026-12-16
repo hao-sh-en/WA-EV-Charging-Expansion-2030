@@ -456,6 +456,9 @@ def run_p1_network_coverage(gdb_path: str) -> dict:
             save_memory_to_gdb(mem_gaps30, gdb_path, config.FC_P1_GAPS_30MI)
             save_memory_to_gdb(mem_sites, gdb_path, config.FC_P1_NEW_STATIONS)
 
+            # 5b. Solve 30-mi Service Area polygons from the newly sited V2 stations
+            _solve_new_stations_sa_in_env(gdb_path, nd_path, tm, os.path.join(str(gdb_path), config.FC_P1_NEW_STATIONS), mpath)
+
             # 6. Write 30-mi vs 15-mi comparison CSV & GDB table
             total_sites = is_us_sites + sr_sites
             total_ports = is_us_ports + sr_ports
@@ -524,6 +527,84 @@ def run_p1_network_coverage(gdb_path: str) -> dict:
             "sr_ports": sr_ports,
             "p1_new_ports": total_ports,
         }
+    finally:
+        cleanup_memory(mem_temps)
+        arcpy.CheckInExtension("Network")
+
+
+def _solve_new_stations_sa_in_env(gdb_path: str, nd_path: str, tm, new_sites_fc: str, mpath):
+    """Internal helper: solve dissolved 30-mi driving Service Area polygons from P1_New_Stations_V2."""
+    import arcpy
+
+    n_sites = int(arcpy.management.GetCount(new_sites_fc)[0]) if arcpy.Exists(new_sites_fc) else 0
+    if n_sites == 0:
+        mem_empty = mpath("p1_new_sa_empty")
+        arcpy.management.CreateFeatureclass(
+            "memory", "p1_new_sa_empty", "POLYGON",
+            spatial_reference=arcpy.SpatialReference(config.OUT_WKID),
+        )
+        return save_memory_to_gdb(mem_empty, gdb_path, config.FC_P1_NEW_SA_30MI_POLY)
+
+    print(f"  [NA] Solving {config.P1_PRIMARY_DRIVE_MI:.0f}-mi ServiceArea for {n_sites} newly sited V2 stations...")
+    sa_new = arcpy.nax.ServiceArea(nd_path)
+    sa_new.travelMode = tm
+    sa_new.distanceUnits = arcpy.nax.DistanceUnits.Miles
+    sa_new.defaultImpedanceCutoffs = [config.P1_PRIMARY_DRIVE_MI]
+    sa_new.outputType = arcpy.nax.ServiceAreaOutputType.Polygons
+    sa_new.geometryAtOverlap = arcpy.nax.ServiceAreaOverlapGeometry.Dissolve
+    sa_new.geometryAtCutoff = arcpy.nax.ServiceAreaPolygonCutoffGeometry.Disks
+    sa_new.polygonDetail = arcpy.nax.ServiceAreaPolygonDetail.Generalized
+    sa_new.polygonBufferDistance = config.P1_SA_TRIM_MI
+    sa_new.polygonBufferDistanceUnits = arcpy.nax.DistanceUnits.Miles
+    sa_new.searchTolerance = 5000
+    sa_new.searchToleranceUnits = arcpy.nax.DistanceUnits.Feet
+
+    sa_new.load(arcpy.nax.ServiceAreaInputDataType.Facilities, new_sites_fc)
+    res_new = sa_new.solve()
+    if not res_new.solveSucceeded:
+        msgs = "\n".join(str(m) for m in res_new.solverMessages(arcpy.nax.MessageSeverity.All))
+        raise RuntimeError(f"New-station ServiceArea solve failed:\n{msgs}")
+
+    mem_raw = mpath("p1_new_sa_raw")
+    mem_diss = mpath("p1_new_sa_diss")
+    res_new.export(arcpy.nax.ServiceAreaOutputDataType.Polygons, mem_raw)
+    arcpy.analysis.PairwiseDissolve(mem_raw, mem_diss)
+    out_fc = save_memory_to_gdb(mem_diss, gdb_path, config.FC_P1_NEW_SA_30MI_POLY)
+    print(f"  [ok] Saved {config.FC_P1_NEW_SA_30MI_POLY} ({n_sites} new stations)")
+    return out_fc
+
+
+def compute_new_stations_service_area(gdb_path: str) -> str:
+    """
+    Standalone fast helper (~3–5s): computes P1_New_SA_30mi_Poly (30-mi driving
+    Service Area from P1_New_Stations_V2) using the existing PNW_Highway_ND
+    without re-running the full P1 pipeline.
+    """
+    import arcpy
+
+    ext_status = arcpy.CheckExtension("Network")
+    if ext_status != "Available":
+        raise RuntimeError(f"ArcGIS Pro Network Analyst extension is not available (status={ext_status}).")
+
+    new_sites_fc = os.path.join(str(gdb_path), config.FC_P1_NEW_STATIONS)
+    if not arcpy.Exists(new_sites_fc):
+        raise FileNotFoundError(f"Missing {new_sites_fc}; run Priority 1 first.")
+
+    arcpy.CheckOutExtension("Network")
+    mem_temps = []
+
+    def mpath(name):
+        p = os.path.join("memory", name)
+        cleanup_memory([p])
+        mem_temps.append(p)
+        return p
+
+    try:
+        with headless_gp_env(gdb_path):
+            nd_path = _build_local_network_dataset(gdb_path, force_rebuild=False)
+            modes = arcpy.nax.GetTravelModes(nd_path)
+            tm = modes["Driving Distance"] if "Driving Distance" in modes else _ensure_distance_travel_mode(nd_path)
+            return _solve_new_stations_sa_in_env(gdb_path, nd_path, tm, new_sites_fc, mpath)
     finally:
         cleanup_memory(mem_temps)
         arcpy.CheckInExtension("Network")
