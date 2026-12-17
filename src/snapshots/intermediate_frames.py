@@ -99,7 +99,8 @@ def _style_muted_highways(lyr):
 
 def _export_methodology_plate(aprx, m, plate_layout_name, title, subtitle, caption, base_filename,
                               is_current_pro: bool = False, bottom_chart_png: str = None,
-                              bottom_chart_height: float = 2.04, credits_line: str = None):
+                              bottom_chart_height: float = 2.04, credits_line: str = None,
+                              camera_center_scale=None):
     """
     Create/refresh a clean 11" x 8.5" landscape plate layout and export 300 DPI PNG + PDF.
     Preserves Plate_MapFrame & Plate_Chart in-place (with BOTTOM_LEFT_CORNER anchor lock)
@@ -176,7 +177,18 @@ def _export_methodology_plate(aprx, m, plate_layout_name, title, subtitle, capti
     ext = arcpy.Extent(xmin - dx, ymin - dy, xmax + dx, ymax + dy)
     ext.spatialReference = m.spatialReference
 
-    # Map frame (full WA statewide extent; preserved in-place on re-runs to prevent UI deadlock)
+    def _apply_plate_camera(mf_obj):
+        if camera_center_scale is not None:
+            cx, cy, sc = camera_center_scale
+            # Ensure spatial reference & center before setting target scale
+            mf_obj.camera.setExtent(ext)
+            mf_obj.camera.X = float(cx)
+            mf_obj.camera.Y = float(cy)
+            mf_obj.camera.scale = float(sc)
+        else:
+            mf_obj.camera.setExtent(ext)
+
+    # Map frame (preserved in-place on re-runs to prevent UI deadlock)
     if preserved_mf is not None:
         mf = preserved_mf
         if getattr(mf, "map", None) is None or getattr(mf.map, "name", None) != m.name:
@@ -191,12 +203,12 @@ def _export_methodology_plate(aprx, m, plate_layout_name, title, subtitle, capti
                 mf.elementPositionY = mf_y
                 mf.elementWidth = 10.40
                 mf.elementHeight = mf_h
-                mf.camera.setExtent(ext)
+            _apply_plate_camera(mf)
         except Exception:
             pass
     else:
         mf = lyt.createMapFrame(rect_polygon(0.30, mf_y, 10.40, mf_h), m, "Plate_MapFrame")
-        mf.camera.setExtent(ext)
+        _apply_plate_camera(mf)
         mf_cim = mf.getDefinition(config.CIM_VERSION)
         frame = getattr(mf_cim, "graphicFrame", None)
         if frame is not None and getattr(frame, "borderSymbol", None) is not None:
@@ -529,9 +541,9 @@ def build_p2_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest, 
     # so upgrade markers stand out clearly against the warm rainbow Q3+ AADT sensors underneath.
     # (Map_Executive_2030 keeps the locked Vermilion-to-Gold ramp since AADT sensors are not shown there.)
     p2_method_gray_specs = {
-        "4": ("+4 ports (4→8)", "#6B7280", 6.5, "square"),
-        "5": ("+5 ports (3→8)", "#4B5563", 7.9, "pentagon"),
-        "6": ("+6 ports (2→8)", "#27272A", 7.8, "hexagon"),
+        "4": ("+4 ports (4→8)", "#6B7280", 10.0, "square"),
+        "5": ("+5 ports (3→8)", "#4B5563", 10.0, "pentagon"),
+        "6": ("+6 ports (2→8)", "#27272A", 10.0, "hexagon"),
         "7": ("+7 ports (1→8)", "#09090B", 10.0, "star7"),
     }
     lyr_elig = ensure_layer_from_gdb(m, gdb_path, config.FC_P2_UPGRADES_Q3)
@@ -557,9 +569,7 @@ def build_p2_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest, 
         config.FC_WSDOT_SR_ACTIVE,
         config.FC_WA_COUNTIES,
     ])
-    open_and_zoom_map_view(m, is_current_pro=is_current_pro)
-
-    # Render standalone Q3 cutoff bar graph (PNG + PDF) + compact embedded panel for Plate 2
+    open_and_zoom_map_view(m, is_current_pro=is_current_pro, camera_center_scale=config.P2_PLATE_CAMERA_2927)
     config.FRAMES_EXPORT_DIR.mkdir(parents=True, exist_ok=True)
     chart_out = {}
     if aadt_vals:
@@ -578,7 +588,7 @@ def build_p2_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest, 
         aprx, m,
         "Plate_Method_P2_CongestionAADT",
         f"Methodology Plate 2: Priority 2 Highway Cluster & Mainline AADT Sensor Matching ({manifest.requested_data_year})",
-        f"1-mi dissolved DCFC clusters joined to WSDOT mainline AADT sensors (1.5-mi max AADT + closest-sensor fallback; Statewide Q3 = {q3_aadt:,})",
+        f"South Puget Sound detail (1:500,000) · 1-mi dissolved DCFC clusters joined to WSDOT mainline AADT sensors (Statewide Q3 = {q3_aadt:,})",
         "Key: Graduated rainbow dots = WSDOT mainline AADT sensors (cool blue–yellow-green < Q3; warm yellow–red ≥ Q3, sized by volume) | "
         "Orange halos = 1-mi DCFC clusters | Blue/purple lines = ≤1.5-mi / fallback sensor links | "
         "Shaded grey-to-black shapes (white outline) = eligible small (≤4 port) high-AADT upgrades to 8 ports (+4 grey → +7 black); light slate dots = ineligible clusters.",
@@ -587,6 +597,7 @@ def build_p2_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest, 
         bottom_chart_png=chart_out.get("panel_png"),
         bottom_chart_height=2.04,
         credits_line=manifest.format_plate_credits_line(),
+        camera_center_scale=config.P2_PLATE_CAMERA_2927,
     )
     res.update(chart_out)
     safe_save_aprx(aprx, is_current_pro=is_current_pro)
@@ -655,7 +666,7 @@ def build_p3_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest, 
         config.FC_WA_COUNTIES,
         config.FC_P3_ACS_TRACTS,
     ])
-    open_and_zoom_map_view(m, is_current_pro=is_current_pro)
+    open_and_zoom_map_view(m, is_current_pro=is_current_pro, camera_center_scale=config.P3_PLATE_CAMERA_2927)
 
     # Read live P3 county dasymetric & Hamilton allocation metrics from GDB
     p3_county_rows = []
@@ -707,7 +718,7 @@ def build_p3_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest, 
         aprx, m,
         "Plate_Method_P3_DasymetricWalkshed",
         f"Methodology Plate 3: Priority 3 Binary Dasymetric Walkshed Anchoring ({manifest.requested_data_year})",
-        "400 m (~5-min walk) dissolved existing public Level 2 walksheds (blue) intersected with WaTech DOR Code 13 apartments & ACS B25032 tracts",
+        "Seattle / Bellevue detail (1:100,000) · 400 m existing public Level 2 walksheds (blue) vs. WaTech DOR Code 13 apartments & ACS B25032 tracts",
         "Key: Neutral polygons = ACS B25032 5+ unit renter tracts | Rose-red footprints = WaTech DOR Code 13 apartments "
         "(excludes Code 14 condos per RCW 64.90.513 & Code 16 hotels) | Blue circles & halos = existing public L2 stations & 400 m walksheds "
         "(consistent with Plate 1); renters anchored proportionally by Code 13 area inside/outside walkshed.",
@@ -716,6 +727,7 @@ def build_p3_methodology_map(aprx, gdb_path: str, manifest: ProvenanceManifest, 
         bottom_chart_png=p3_chart_out.get("panel_png"),
         bottom_chart_height=2.04,
         credits_line=manifest.format_plate_credits_line(),
+        camera_center_scale=config.P3_PLATE_CAMERA_2927,
     )
     res.update(p3_chart_out)
     safe_save_aprx(aprx, is_current_pro=is_current_pro)

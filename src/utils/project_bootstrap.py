@@ -178,10 +178,11 @@ def open_or_bootstrap_project(aprx_path=None):
     return aprx, str(gdb_file), False
 
 
-def open_and_zoom_map_view(m, is_current_pro: bool = False):
+def open_and_zoom_map_view(m, is_current_pro: bool = False, camera_center_scale=None):
     """
     When running inside ArcGIS Pro's Python Window, open the map tab in the UI
-    in real time and frame Washington State (WKID 2927). No-op in headless CLI.
+    in real time and frame Washington State (or an explicit (cx, cy, scale) in WKID 2927).
+    No-op in headless CLI.
     """
     if not is_current_pro:
         return None
@@ -189,12 +190,18 @@ def open_and_zoom_map_view(m, is_current_pro: bool = False):
 
     try:
         mv = m.openView()
-        xmin, ymin, xmax, ymax = config.WA_EXTENT_2927
-        dx, dy = (xmax - xmin) * 0.06, (ymax - ymin) * 0.06
-        ext = arcpy.Extent(xmin - dx, ymin - dy, xmax + dx, ymax + dy)
-        ext.spatialReference = arcpy.SpatialReference(config.OUT_WKID)
         if mv is not None and getattr(mv, "camera", None) is not None:
-            mv.camera.setExtent(ext)
+            if camera_center_scale is not None:
+                cx, cy, sc = camera_center_scale
+                mv.camera.X = float(cx)
+                mv.camera.Y = float(cy)
+                mv.camera.scale = float(sc)
+            else:
+                xmin, ymin, xmax, ymax = config.WA_EXTENT_2927
+                dx, dy = (xmax - xmin) * 0.06, (ymax - ymin) * 0.06
+                ext = arcpy.Extent(xmin - dx, ymin - dy, xmax + dx, ymax + dy)
+                ext.spatialReference = arcpy.SpatialReference(config.OUT_WKID)
+                mv.camera.setExtent(ext)
         print(f"  [UI] Opened '{m.name}' live in ArcGIS Pro.")
         return mv
     except Exception as exc:

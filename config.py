@@ -289,6 +289,10 @@ Z_BR  = (11.35, 0.35, 5.30, 3.35)
 WA_EXTENT_2927 = (576751.63, 81877.32, 2551197.68, 1355594.75)
 INITIAL_MAP_SCALE = 2250000.0
 
+# Regional focus cameras for Methodology Plates 2 & 3: (center_x_2927, center_y_2927, scale)
+P2_PLATE_CAMERA_2927 = (1186727.0, 737057.0, 500000.0)   # South Puget Sound (Tacoma–Federal Way–Seattle) @ 1:500,000
+P3_PLATE_CAMERA_2927 = (1205124.2, 838801.9, 100000.0)   # Seattle / Bellevue (Lake Washington corridor) @ 1:100,000
+
 # Layout Chrome Palette (100% synced to Option B P1 + Vermilion P2 + Option C P3)
 C_HDR_ACCENT = "#1E293B"
 C_P1 = P1_IS_US_HEX     # #A61C58 (Option B Crimson-Berry)
